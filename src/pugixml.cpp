@@ -9304,98 +9304,120 @@ PUGI_IMPL_NS_BEGIN
 		}
 	}
 
-	// Write the string in the requested case and return the resulting length; if result is NULL, only the length is computed
-	// ASCII strings never grow, so they can be converted in place
-	PUGI_IMPL_FN size_t change_case(char_t* result, const char_t* s, case_style_t style)
+	// Write the string in the requested case and return the end of the result
+	// The conversion can be done in place if the string is ASCII, since it never grows then
+	PUGI_IMPL_FN char_t* change_case(char_t* result, const char_t* s, case_style_t style)
 	{
 	#ifdef PUGIXML_WCHAR_MODE
-		typedef wchar_counter counter;
 		typedef wchar_writer writer;
 	#else
-		typedef utf8_counter counter;
 		typedef utf8_writer writer;
 	#endif
 
-		size_t length = 0;
 		bool start = style == case_title; // whether the next letter starts a word
 
 		while (*s)
 		{
-			const char_t* end = next_char(s);
-			uint32_t ch = decode_char(s, end);
+			uint32_t ch = static_cast<uint32_t>(*s);
+			bool upper = style == case_upper || (start && style != case_snake);
 
-			if (style == case_camel || style == case_snake)
+			if (ch < 128)
 			{
-				// only letters and spaces are significant; all non-ASCII characters are treated as letters, similarly to XML names
-				if (ch == ' ')
-				{
-					start = true;
-					s = end;
+				bool letter = (ch | 32) - 'a' < 26;
 
-					if (style == case_snake)
+				s++;
+
+				if (style == case_camel || style == case_snake)
+				{
+					// only letters and spaces are significant
+					if (ch == ' ')
 					{
-						if (result) result[length] = '_';
-						length++;
+						start = true;
+						if (style == case_snake) *result++ = '_';
 					}
-					continue;
+
+					if (!letter) continue;
 				}
 
-				if (ch && ch < 128 && (ch | 32) - 'a' >= 26)
-				{
-					s = end;
-					continue;
-				}
+				start = style == case_title && is_title_separator(static_cast<char_t>(ch));
+
+				if (letter) ch = upper ? ch & ~32u : ch | 32;
+
+				*result++ = static_cast<char_t>(ch);
+				continue;
 			}
 
-			bool upper = style == case_upper || (style != case_lower && style != case_snake && start);
-			uint32_t mapped = upper ? to_upper(ch) : to_lower(ch);
+			// all non-ASCII characters are treated as letters, similarly to XML names
+			const char_t* end = next_char(s);
 
-			start = style == case_title && is_title_separator(*s);
+			ch = decode_char(s, end);
+			start = false;
+
+			uint32_t mapped = upper ? to_upper(ch) : to_lower(ch);
 
 			if (mapped != ch)
 			{
-				if (result)
-				{
-					writer::value_type out = reinterpret_cast<writer::value_type>(result + length);
+				writer::value_type out = reinterpret_cast<writer::value_type>(result);
 
-					if (mapped < 0x10000) writer::low(out, mapped);
-					else writer::high(out, mapped);
-				}
-
-				length = mapped < 0x10000 ? counter::low(length, mapped) : counter::high(length, mapped);
+				out = mapped < 0x10000 ? writer::low(out, mapped) : writer::high(out, mapped);
+				result = reinterpret_cast<char_t*>(out);
 				s = end;
 			}
 			else
 			{
-				for (; s != end; ++s, ++length)
-					if (result) result[length] = *s;
+				while (s != end) *result++ = *s++;
 			}
 		}
 
-		return length;
+		return result;
+	}
+
+	// Convert an ASCII string in place and return its end, or NULL if there are other characters; first is the first letter to convert
+	PUGI_IMPL_FN char_t* change_case_ascii(char_t* buffer, uint32_t first)
+	{
+		uint32_t units = 0;
+
+		for (; *buffer; ++buffer)
+		{
+			uint32_t ch = static_cast<uint32_t>(*buffer);
+
+			units |= ch;
+			*buffer = static_cast<char_t>(ch ^ (static_cast<uint32_t>(ch - first < 26) << 5));
+		}
+
+		return units < 128 ? buffer : NULL;
 	}
 
 	PUGI_IMPL_FN xpath_string change_case(xpath_string s, case_style_t style, xpath_allocator* alloc)
 	{
-		char_t* buffer;
+		char_t* source = s.data(alloc);
+		if (!source) return xpath_string();
 
-		if (is_ascii(s.c_str()))
+		// ASCII letters are converted in any case, so there is no need to restore them if there are other characters
+		if (style == case_upper || style == case_lower)
 		{
-			buffer = s.data(alloc);
+			char_t* end = change_case_ascii(source, style == case_upper ? 'a' : 'A');
+			if (end) return xpath_string::from_heap_preallocated(source, end);
 		}
-		else
+		else if (is_ascii(source))
 		{
-			size_t length = change_case(NULL, s.c_str(), style);
+			char_t* end = change_case(source, source, style);
+			*end = 0;
 
-			buffer = static_cast<char_t*>(alloc->allocate((length + 1) * sizeof(char_t)));
+			return xpath_string::from_heap_preallocated(source, end);
 		}
 
-		if (!buffer) return xpath_string();
+		// scripts/unicode_case.js checks that a character never takes more than 3/2 of its original size
+		size_t capacity = s.length() + s.length() / 2 + 1;
 
-		size_t length = change_case(buffer, s.c_str(), style);
-		buffer[length] = 0;
+		char_t* result = static_cast<char_t*>(alloc->allocate(capacity * sizeof(char_t)));
+		if (!result) return xpath_string();
 
-		return xpath_string::from_heap_preallocated(buffer, buffer + length);
+		char_t* end = change_case(result, source, style);
+		assert(static_cast<size_t>(end - result) < capacity);
+		*end = 0;
+
+		return xpath_string::from_heap_preallocated(result, end);
 	}
 
 	PUGI_IMPL_FN const char_t* qualified_name(const xpath_node& node)
@@ -9528,40 +9550,57 @@ PUGI_IMPL_NS_BEGIN
 		return write;
 	}
 
-	// Same as above for strings with characters that consist of several units; if result is NULL, only the resulting length is computed
+	// Whether every character is replaced with one of the same or smaller size, which allows to translate the string in place
+	PUGI_IMPL_FN bool translate_fits(const char_t* from, const char_t* to)
+	{
+		while (*from && *to)
+		{
+			const char_t* from_end = next_char(from);
+			const char_t* to_end = next_char(to);
+
+			if (to_end - to > from_end - from) return false;
+
+			from = from_end;
+			to = to_end;
+		}
+
+		return true;
+	}
+
+	// Same as above for characters that consist of several units; if result is NULL, only the resulting length is computed
 	PUGI_IMPL_FN size_t translate_chars(char_t* result, const char_t* s, const char_t* from, const char_t* to)
 	{
 		size_t length = 0;
 
 		while (*s)
 		{
-			const char_t* end = next_char(s);
+			const char_t* next = next_char(s);
 			const char_t* begin = s;
-			const char_t* t = to;
+			const char_t* end = next;
+			size_t size = static_cast<size_t>(next - s);
 
-			for (const char_t* f = from; *f; )
+			for (const char_t* f = find_char(from, *s); f; f = find_char(f + 1, *s))
 			{
-				const char_t* f_end = next_char(f);
+				size_t i = 1;
+				while (i < size && f[i] == s[i]) i++;
 
-				if (*f == *s && f_end - f == end - s && memcmp(f, s, static_cast<size_t>(end - s) * sizeof(char_t)) == 0)
+				// a match has to start and end at character boundaries
+				if (i == size && (f == from || is_char_start(*f)) && (!f[i] || is_char_start(f[i])))
 				{
 					// replace, or remove if there is no corresponding character
-					begin = t;
-					end = *t ? next_char(t) : t;
+					begin = to;
+					for (const char_t* it = from; it != f && *begin; it = next_char(it))
+						begin = next_char(begin);
+
+					end = *begin ? next_char(begin) : begin;
 					break;
 				}
-
-				f = f_end;
-				if (*t) t = next_char(t);
 			}
 
-			// begin points into s if the character was not found
-			const char_t* next = next_char(s);
+			s = next;
 
 			for (; begin != end; ++begin, ++length)
 				if (result) result[length] = *begin;
-
-			s = next;
 		}
 
 		return length;
@@ -11872,12 +11911,22 @@ PUGI_IMPL_NS_BEGIN
 
 				if (!is_ascii(from.c_str()) || !is_ascii(to.c_str()))
 				{
-					size_t length = translate_chars(NULL, s.c_str(), from.c_str(), to.c_str());
+					char_t* result;
 
-					char_t* result = static_cast<char_t*>(stack.result->allocate((length + 1) * sizeof(char_t)));
+					if (translate_fits(from.c_str(), to.c_str()))
+					{
+						result = s.data(stack.result);
+					}
+					else
+					{
+						size_t length = translate_chars(NULL, s.c_str(), from.c_str(), to.c_str());
+
+						result = static_cast<char_t*>(stack.result->allocate((length + 1) * sizeof(char_t)));
+					}
+
 					if (!result) return xpath_string();
 
-					translate_chars(result, s.c_str(), from.c_str(), to.c_str());
+					size_t length = translate_chars(result, s.c_str(), from.c_str(), to.c_str());
 					result[length] = 0;
 
 					return xpath_string::from_heap_preallocated(result, result + length);

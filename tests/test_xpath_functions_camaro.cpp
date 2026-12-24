@@ -131,10 +131,14 @@ TEST(xpath_function_string_malformed)
 	xml_node c;
 
 	// malformed characters are kept as is
-	CHECK_XPATH_STRING(c, STR("upper-case('a\xe9 b\xf0\x9f c\x80')"), STR("A\xe9 B\xf0\x9f c\x80"));
+	CHECK_XPATH_STRING(c, STR("upper-case('a\xe9 b\xf0\x9f c\x80')"), STR("A\xe9 B\xf0\x9f C\x80"));
 	CHECK_XPATH_STRING(c, STR("lower-case('\xe0\x80\x80 A')"), STR("\xe0\x80\x80 a"));
 	CHECK_XPATH_STRING(c, STR("translate('a\xe9 b', '\xe9', 'x')"), STR("ax b"));
 	CHECK_XPATH_NUMBER(c, STR("string-length('a\xe9 b')"), 4);
+
+	// a string can start in the middle of a character
+	CHECK_XPATH_STRING(c, STR("translate('\x80 a', '\xc3\x80', 'x')"), STR("\x80 a"));
+	CHECK_XPATH_STRING(c, STR("upper-case('\xa0 a')"), STR("\xa0 A"));
 }
 #endif
 

@@ -36,6 +36,14 @@ for (let code = 0x80; code <= 0x10ffff; code++) {
 	const up = upper(code);
 	const low = lower(code);
 
+	// pugixml.cpp relies on this when it allocates memory for the result
+	for (const mapped of [up, low]) {
+		for (const encoding of ['utf8', 'utf16le']) {
+			const size = (value) => Buffer.byteLength(char(value), encoding);
+			if (size(mapped) > (size(code) * 3) / 2) throw new Error(`${hex(mapped)} is too long`);
+		}
+	}
+
 	if (up !== code && lower(up) !== code) upperOnly.push([code, up]);
 	if (low === code) continue;
 

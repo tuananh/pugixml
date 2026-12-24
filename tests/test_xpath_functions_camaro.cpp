@@ -46,4 +46,16 @@ TEST_XML(xpath_function_raw, "<nodes><node>1</node><node>2</node></nodes>")
     CHECK_XPATH_STRING(doc, STR("raw(//node)"), STR("<node>1</node>\n"));
 }
 
+TEST_XML(xpath_function_string_join_nested, "<n><m>x<i>1</i>y</m><m>z<i>2</i>w</m><m>q<i>3</i>k</m></n>")
+{
+	xml_node n = doc.child(STR("n"));
+
+	// the value of an element with several text nodes has to be allocated
+	CHECK_XPATH_STRING(n, STR("string-join(m)"), STR("x1yz2wq3k"));
+	CHECK_XPATH_STRING(n, STR("string-join(m, ', ')"), STR("x1y, z2w, q3k"));
+	CHECK_XPATH_STRING(n, STR("string-join(none, ', ')"), STR(""));
+	CHECK_XPATH_STRING(n, STR("concat(string-join(m), '|', string-join(m, concat('-', '-')), '|', m)"), STR("x1yz2wq3k|x1y--z2w--q3k|x1y"));
+	CHECK_XPATH_STRING(n, STR("concat(raw(m/i), upper-case(string-join(m)))"), STR("<i>1</i>\nX1YZ2WQ3K"));
+}
+
 #endif

@@ -11777,37 +11777,23 @@ PUGI_IMPL_NS_BEGIN
 			}
 
 			case ast_func_string_join_1:
-			{
-				xpath_allocator_capture cr(stack.result);
-				xpath_string out;
-
-				xpath_node_set_raw ns = _left->eval_node_set(c, stack, nodeset_eval_all);
-				for (const xpath_node* it = ns.begin(); it != ns.end(); ++it)
-				{
-					xpath_allocator_capture cri(stack.result);
-					xpath_string s = string_value(*it, stack.result);
-					out.append(s, stack.result);
-				}
-
-				return out;
-			}
-
 			case ast_func_string_join_2:
 			{
-				xpath_allocator_capture cr(stack.result);
+				// the result grows in stack.result, so everything else has to be allocated in stack.temp
+				xpath_allocator_capture cr(stack.temp);
+
+				xpath_stack swapped_stack = {stack.temp, stack.result};
+
+				xpath_node_set_raw ns = _left->eval_node_set(c, swapped_stack, nodeset_eval_all);
+				xpath_string delimiter = _right ? _right->eval_string(c, swapped_stack) : xpath_string();
 				xpath_string out;
 
-				xpath_node_set_raw ns = _left->eval_node_set(c, stack, nodeset_eval_all);
-				xpath_string delimeter = _right->eval_string(c, stack);
-				for (const xpath_node* it = ns.begin(); it != ns.end();)
+				for (const xpath_node* it = ns.begin(); it != ns.end(); ++it)
 				{
-					xpath_allocator_capture cri(stack.result);
-					xpath_string s = string_value(*it, stack.result);
-					out.append(s, stack.result);
+					xpath_allocator_capture cri(stack.temp);
 
-					if (++it != ns.end()) {
-						out.append(delimeter, stack.result);
-					}
+					if (it != ns.begin()) out.append(delimiter, stack.result);
+					out.append(string_value(*it, stack.temp), stack.result);
 				}
 
 				return out;
@@ -11848,8 +11834,11 @@ PUGI_IMPL_NS_BEGIN
 
 			case ast_func_raw_1:
 			{
-				xpath_allocator_capture cr(stack.result);
-				xpath_node_set_raw ns = _left->eval_node_set(c, stack, nodeset_eval_first);
+				xpath_allocator_capture cr(stack.temp);
+
+				xpath_stack swapped_stack = {stack.temp, stack.result};
+
+				xpath_node_set_raw ns = _left->eval_node_set(c, swapped_stack, nodeset_eval_first);
 				xpath_node na = ns.first();
 				xml_node n = na.node();
 

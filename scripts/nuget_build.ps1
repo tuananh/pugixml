@@ -34,6 +34,7 @@ cd $scriptdir
 Force-Copy "../src/pugiconfig.hpp" "nuget/build/native/include/pugiconfig.hpp"
 Force-Copy "../src/pugixml.hpp" "nuget/build/native/include/pugixml.hpp"
 Force-Copy "../src/pugixml.cpp" "nuget/build/native/include/pugixml.cpp"
+Force-Copy "../src/unicode_case.inl" "nuget/build/native/include/unicode_case.inl"
 
 if ($args[0] -eq 2026){
 	Build-Version "vs2026" "v145" "dynamic"

@@ -9,6 +9,6 @@ Pod::Spec.new do |s|
   
   s.source = { :git => "https://github.com/zeux/pugixml.git", :tag => "v" + s.version.to_s }
 
-  s.source_files  = "src/**/*.{hpp,cpp}"
+  s.source_files  = "src/**/*.{hpp,cpp,inl}"
   s.header_mappings_dir = "src"
 end

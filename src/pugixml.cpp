@@ -25,6 +25,7 @@
 
 #ifdef PUGIXML_WCHAR_MODE
 #	include <wchar.h>
+#	include <wctype.h>
 #endif
 
 #ifndef PUGIXML_NO_XPATH
@@ -9131,10 +9132,72 @@ PUGI_IMPL_NS_BEGIN
 		return (value >= -0.5 && value <= 0) ? ceil(value) : floor(value + 0.5);
 	}
 
+	PUGI_IMPL_FN bool is_case_multi_upper(uint32_t ch)
+	{
+		// Characters whose full Unicode uppercase mapping has several characters;
+		// the case functions only perform one-to-one mappings.
+		static const uint32_t chars[] =
+		{
+			0xDF, 0x149, 0x1F0, 0x390, 0x3B0, 0x587, 0x1E96, 0x1E97,
+			0x1E98, 0x1E99, 0x1E9A, 0x1F50, 0x1F52, 0x1F54, 0x1F56, 0x1F80,
+			0x1F81, 0x1F82, 0x1F83, 0x1F84, 0x1F85, 0x1F86, 0x1F87, 0x1F88,
+			0x1F89, 0x1F8A, 0x1F8B, 0x1F8C, 0x1F8D, 0x1F8E, 0x1F8F, 0x1F90,
+			0x1F91, 0x1F92, 0x1F93, 0x1F94, 0x1F95, 0x1F96, 0x1F97, 0x1F98,
+			0x1F99, 0x1F9A, 0x1F9B, 0x1F9C, 0x1F9D, 0x1F9E, 0x1F9F, 0x1FA0,
+			0x1FA1, 0x1FA2, 0x1FA3, 0x1FA4, 0x1FA5, 0x1FA6, 0x1FA7, 0x1FA8,
+			0x1FA9, 0x1FAA, 0x1FAB, 0x1FAC, 0x1FAD, 0x1FAE, 0x1FAF, 0x1FB2,
+			0x1FB3, 0x1FB4, 0x1FB6, 0x1FB7, 0x1FBC, 0x1FC2, 0x1FC3, 0x1FC4,
+			0x1FC6, 0x1FC7, 0x1FCC, 0x1FD2, 0x1FD3, 0x1FD6, 0x1FD7, 0x1FE2,
+			0x1FE3, 0x1FE4, 0x1FE6, 0x1FE7, 0x1FF2, 0x1FF3, 0x1FF4, 0x1FF6,
+			0x1FF7, 0x1FFC, 0xFB00, 0xFB01, 0xFB02, 0xFB03, 0xFB04, 0xFB05,
+			0xFB06, 0xFB13, 0xFB14, 0xFB15, 0xFB16, 0xFB17
+		};
+		for (size_t i = 0; i < sizeof(chars) / sizeof(chars[0]); ++i)
+			if (chars[i] == ch)
+				return true;
+		return false;
+	}
+
+	PUGI_IMPL_FN bool is_string_letter(char_t ch)
+	{
+	#ifdef PUGIXML_WCHAR_MODE
+		uint32_t value = static_cast<uint32_t>(ch);
+		return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || value > 0x7f;
+	#else
+		return ::isalpha(static_cast<unsigned char>(ch)) != 0;
+	#endif
+	}
+
+	PUGI_IMPL_FN char_t to_lower_char(char_t ch)
+	{
+	#ifdef PUGIXML_WCHAR_MODE
+		uint32_t value = static_cast<uint32_t>(ch);
+		if (value == 0x130) // maps to two characters in full Unicode casing
+			return ch;
+		wint_t mapped = ::towlower(static_cast<wint_t>(value));
+		return mapped == static_cast<wint_t>(WEOF) ? ch : static_cast<char_t>(mapped);
+	#else
+		return static_cast<char_t>(::tolower(static_cast<unsigned char>(ch)));
+	#endif
+	}
+
+	PUGI_IMPL_FN char_t to_upper_char(char_t ch)
+	{
+	#ifdef PUGIXML_WCHAR_MODE
+		uint32_t value = static_cast<uint32_t>(ch);
+		if (is_case_multi_upper(value))
+			return ch;
+		wint_t mapped = ::towupper(static_cast<wint_t>(value));
+		return mapped == static_cast<wint_t>(WEOF) ? ch : static_cast<char_t>(mapped);
+	#else
+		return static_cast<char_t>(::toupper(static_cast<unsigned char>(ch)));
+	#endif
+	}
+
 	PUGI_IMPL_FN char_t* to_titlecase(char_t* buffer)
 	{
 		char_t* write = buffer;
-		static char_t last = ' ';
+		char_t last = ' ';
 		static char_t symbols[] = {'!', '@', '#', '$', '%', '^', '&', '*', '/', '\\', '<', '>', ',', ';' , '{', '}', '|', '[', ']', '-', '_', '+', '=', '(', ')', ' '};
 		static size_t size = sizeof(symbols) / sizeof(symbols[0]);
 		for (char_t* it = buffer; *it; )
@@ -9147,16 +9210,10 @@ PUGI_IMPL_NS_BEGIN
 					break;
 				}
 			}
-			if (::isalpha(ch) && upper_maybe)
-			{
-				*write++ = static_cast<char_t>(::toupper(ch));
-			}
-			else *write++ = static_cast<char_t>(::tolower(ch));
+			*write++ = upper_maybe ? to_upper_char(ch) : to_lower_char(ch);
 
 			last = ch;
 		}
-
-		last = ' ';
 
 		// zero-terminate
 		*write = 0;
@@ -9171,7 +9228,7 @@ PUGI_IMPL_NS_BEGIN
 		for (char_t* it = buffer; *it; )
 		{
 			char_t ch = *it++;
-			*write++ = static_cast<char_t>(::tolower(ch));
+			*write++ = to_lower_char(ch);
 		}
 
 		// zero-terminate
@@ -9187,7 +9244,7 @@ PUGI_IMPL_NS_BEGIN
 		for (char_t* it = buffer; *it; )
 		{
 			char_t ch = *it++;
-			*write++ = static_cast<char_t>(::toupper(ch));
+			*write++ = to_upper_char(ch);
 		}
 
 		// zero-terminate
@@ -9199,18 +9256,18 @@ PUGI_IMPL_NS_BEGIN
 	PUGI_IMPL_FN char_t* to_camelcase(char_t* buffer)
 	{
 		char_t* write = buffer;
-		static bool shouldUpper = false;
+		bool shouldUpper = false;
 
 		for (char_t* it = buffer; *it; )
 		{
 			char_t ch = *it++;
-			if (::isalpha(ch))
+			if (is_string_letter(ch))
 			{
 				if (shouldUpper) {
-					*write++ = static_cast<char_t>(::toupper(ch));
+					*write++ = to_upper_char(ch);
 					shouldUpper = false;
 				} else {
-					*write++ = static_cast<char_t>(::tolower(ch));
+					*write++ = to_lower_char(ch);
 				}
 
 			} else if (ch == ' ') {
@@ -9231,9 +9288,9 @@ PUGI_IMPL_NS_BEGIN
 		for (char_t* it = buffer; *it; )
 		{
 			char_t ch = *it++;
-			if (::isalpha(ch))
+			if (is_string_letter(ch))
 			{
-				*write++ = static_cast<char_t>(::tolower(ch));
+				*write++ = to_lower_char(ch);
 			} else if (ch == ' ') {
 				*write++ = '_';
 			}

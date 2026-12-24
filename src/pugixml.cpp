@@ -9131,118 +9131,329 @@ PUGI_IMPL_NS_BEGIN
 		return (value >= -0.5 && value <= 0) ? ceil(value) : floor(value + 0.5);
 	}
 
-	PUGI_IMPL_FN char_t* to_titlecase(char_t* buffer)
+	// XPath strings are sequences of Unicode characters, while char_t strings are sequences of UTF-8 or UTF-16/32 code units
+	// A character consists of its first unit and all continuation units that follow, which also gives malformed input a well-defined meaning
+	inline bool is_char_start(char_t ch)
 	{
-		char_t* write = buffer;
-		static char_t last = ' ';
-		static char_t symbols[] = {'!', '@', '#', '$', '%', '^', '&', '*', '/', '\\', '<', '>', ',', ';' , '{', '}', '|', '[', ']', '-', '_', '+', '=', '(', ')', ' '};
-		static size_t size = sizeof(symbols) / sizeof(symbols[0]);
-		for (char_t* it = buffer; *it; )
+	#ifdef PUGIXML_WCHAR_MODE
+		return sizeof(wchar_t) != 2 || (static_cast<unsigned int>(ch) & 0xFC00) != 0xDC00;
+	#else
+		return (static_cast<unsigned char>(ch) & 0xC0) != 0x80;
+	#endif
+	}
+
+	PUGI_IMPL_FN size_t char_count(const char_t* s)
+	{
+		size_t result = 0;
+
+		for (; *s; ++s)
+			result += is_char_start(*s);
+
+		return result;
+	}
+
+	PUGI_IMPL_FN const char_t* next_char(const char_t* s)
+	{
+		assert(*s);
+
+		do ++s;
+		while (*s && !is_char_start(*s));
+
+		return s;
+	}
+
+	PUGI_IMPL_FN const char_t* skip_chars(const char_t* s, size_t count)
+	{
+		for (; *s && count; --count)
+			s = next_char(s);
+
+		return s;
+	}
+
+	PUGI_IMPL_FN bool is_ascii(const char_t* s)
+	{
+		for (; *s; ++s)
+			if (static_cast<unsigned int>(*s) >= 128)
+				return false;
+
+		return true;
+	}
+
+	// Decode the character in [begin, end); returns 0 if it is malformed
+	PUGI_IMPL_FN uint32_t decode_char(const char_t* begin, const char_t* end)
+	{
+	#ifdef PUGIXML_WCHAR_MODE
+		uint32_t lead = static_cast<uint32_t>(begin[0]);
+
+		if (end - begin == 1) return lead;
+
+		return (end - begin == 2 && (lead & 0xFC00) == 0xD800) ? 0x10000 + ((lead & 0x3ff) << 10) + (static_cast<uint32_t>(begin[1]) & 0x3ff) : 0;
+	#else
+		const uint8_t* data = reinterpret_cast<const uint8_t*>(begin);
+		uint32_t lead = data[0];
+
+		switch (end - begin)
 		{
-			char_t ch = *it++;
-			bool upper_maybe = false;
-			for (size_t i = 0; i < size; i += 1) {
-				if (symbols[i] == last) {
-					upper_maybe = true;
-					break;
+		case 1:
+			return lead < 0x80 ? lead : 0;
+		case 2:
+			return (lead & 0xE0) == 0xC0 ? ((lead & 0x1F) << 6) | (data[1] & 0x3Fu) : 0;
+		case 3:
+			return (lead & 0xF0) == 0xE0 ? ((lead & 0x0F) << 12) | ((data[1] & 0x3Fu) << 6) | (data[2] & 0x3Fu) : 0;
+		case 4:
+			return (lead & 0xF8) == 0xF0 ? ((lead & 0x07) << 18) | ((data[1] & 0x3Fu) << 12) | ((data[2] & 0x3Fu) << 6) | (data[3] & 0x3Fu) : 0;
+		default:
+			return 0;
+		}
+	#endif
+	}
+
+	struct case_range
+	{
+		uint32_t first;
+		uint16_t length; // last - first
+		uint16_t stride;
+		int delta;
+	};
+
+	// One-to-one Unicode case mappings of all non-ASCII characters; characters that map to several ones (such as U+00DF) are left as is
+	static const case_range uppercase_ranges[] =
+	{
+		{0xB5, 0, 1, 743}, {0xE0, 22, 1, -32}, {0xF8, 6, 1, -32}, {0xFF, 0, 1, 121}, {0x101, 46, 2, -1},
+		{0x131, 0, 1, -232}, {0x133, 4, 2, -1}, {0x13A, 14, 2, -1}, {0x14B, 44, 2, -1}, {0x17A, 4, 2, -1},
+		{0x17F, 0, 1, -300}, {0x180, 0, 1, 195}, {0x183, 2, 2, -1}, {0x188, 0, 1, -1}, {0x18C, 0, 1, -1},
+		{0x192, 0, 1, -1}, {0x195, 0, 1, 97}, {0x199, 0, 1, -1}, {0x19A, 0, 1, 163}, {0x19B, 0, 1, 42561},
+		{0x19E, 0, 1, 130}, {0x1A1, 4, 2, -1}, {0x1A8, 0, 1, -1}, {0x1AD, 0, 1, -1}, {0x1B0, 0, 1, -1},
+		{0x1B4, 2, 2, -1}, {0x1B9, 0, 1, -1}, {0x1BD, 0, 1, -1}, {0x1BF, 0, 1, 56}, {0x1C5, 0, 1, -1},
+		{0x1C6, 0, 1, -2}, {0x1C8, 0, 1, -1}, {0x1C9, 0, 1, -2}, {0x1CB, 0, 1, -1}, {0x1CC, 0, 1, -2},
+		{0x1CE, 14, 2, -1}, {0x1DD, 0, 1, -79}, {0x1DF, 16, 2, -1}, {0x1F2, 0, 1, -1}, {0x1F3, 0, 1, -2},
+		{0x1F5, 0, 1, -1}, {0x1F9, 38, 2, -1}, {0x223, 16, 2, -1}, {0x23C, 0, 1, -1}, {0x23F, 1, 1, 10815},
+		{0x242, 0, 1, -1}, {0x247, 8, 2, -1}, {0x250, 0, 1, 10783}, {0x251, 0, 1, 10780}, {0x252, 0, 1, 10782},
+		{0x253, 0, 1, -210}, {0x254, 0, 1, -206}, {0x256, 1, 1, -205}, {0x259, 0, 1, -202}, {0x25B, 0, 1, -203},
+		{0x25C, 0, 1, 42319}, {0x260, 0, 1, -205}, {0x261, 0, 1, 42315}, {0x263, 0, 1, -207}, {0x264, 0, 1, 42343},
+		{0x265, 0, 1, 42280}, {0x266, 0, 1, 42308}, {0x268, 0, 1, -209}, {0x269, 0, 1, -211}, {0x26A, 0, 1, 42308},
+		{0x26B, 0, 1, 10743}, {0x26C, 0, 1, 42305}, {0x26F, 0, 1, -211}, {0x271, 0, 1, 10749}, {0x272, 0, 1, -213},
+		{0x275, 0, 1, -214}, {0x277, 0, 1, 42342}, {0x27C, 0, 1, 42342}, {0x27D, 0, 1, 10727}, {0x280, 0, 1, -218},
+		{0x282, 0, 1, 42307}, {0x283, 0, 1, -218}, {0x287, 0, 1, 42282}, {0x288, 0, 1, -218}, {0x289, 0, 1, -69},
+		{0x28A, 1, 1, -217}, {0x28C, 0, 1, -71}, {0x292, 0, 1, -219}, {0x29D, 0, 1, 42261}, {0x29E, 0, 1, 42258},
+		{0x345, 0, 1, 84}, {0x371, 2, 2, -1}, {0x377, 0, 1, -1}, {0x37B, 2, 1, 130}, {0x3AC, 0, 1, -38},
+		{0x3AD, 2, 1, -37}, {0x3B1, 16, 1, -32}, {0x3C2, 0, 1, -31}, {0x3C3, 8, 1, -32}, {0x3CC, 0, 1, -64},
+		{0x3CD, 1, 1, -63}, {0x3D0, 0, 1, -62}, {0x3D1, 0, 1, -57}, {0x3D5, 0, 1, -47}, {0x3D6, 0, 1, -54},
+		{0x3D7, 0, 1, -8}, {0x3D9, 22, 2, -1}, {0x3F0, 0, 1, -86}, {0x3F1, 0, 1, -80}, {0x3F2, 0, 1, 7},
+		{0x3F3, 0, 1, -116}, {0x3F5, 0, 1, -96}, {0x3F8, 0, 1, -1}, {0x3FB, 0, 1, -1}, {0x430, 31, 1, -32},
+		{0x450, 15, 1, -80}, {0x461, 32, 2, -1}, {0x48B, 52, 2, -1}, {0x4C2, 12, 2, -1}, {0x4CF, 0, 1, -15},
+		{0x4D1, 94, 2, -1}, {0x561, 37, 1, -48}, {0x10D0, 42, 1, 3008}, {0x10FD, 2, 1, 3008}, {0x13F8, 5, 1, -8},
+		{0x1C80, 0, 1, -6254}, {0x1C81, 0, 1, -6253}, {0x1C82, 0, 1, -6244}, {0x1C83, 1, 1, -6242}, {0x1C85, 0, 1, -6243},
+		{0x1C86, 0, 1, -6236}, {0x1C87, 0, 1, -6181}, {0x1C88, 0, 1, 35266}, {0x1C8A, 0, 1, -1}, {0x1D79, 0, 1, 35332},
+		{0x1D7D, 0, 1, 3814}, {0x1D8E, 0, 1, 35384}, {0x1E01, 148, 2, -1}, {0x1E9B, 0, 1, -59}, {0x1EA1, 94, 2, -1},
+		{0x1F00, 7, 1, 8}, {0x1F10, 5, 1, 8}, {0x1F20, 7, 1, 8}, {0x1F30, 7, 1, 8}, {0x1F40, 5, 1, 8},
+		{0x1F51, 6, 2, 8}, {0x1F60, 7, 1, 8}, {0x1F70, 1, 1, 74}, {0x1F72, 3, 1, 86}, {0x1F76, 1, 1, 100},
+		{0x1F78, 1, 1, 128}, {0x1F7A, 1, 1, 112}, {0x1F7C, 1, 1, 126}, {0x1FB0, 1, 1, 8}, {0x1FBE, 0, 1, -7205},
+		{0x1FD0, 1, 1, 8}, {0x1FE0, 1, 1, 8}, {0x1FE5, 0, 1, 7}, {0x214E, 0, 1, -28}, {0x2170, 15, 1, -16},
+		{0x2184, 0, 1, -1}, {0x24D0, 25, 1, -26}, {0x2C30, 47, 1, -48}, {0x2C61, 0, 1, -1}, {0x2C65, 0, 1, -10795},
+		{0x2C66, 0, 1, -10792}, {0x2C68, 4, 2, -1}, {0x2C73, 0, 1, -1}, {0x2C76, 0, 1, -1}, {0x2C81, 98, 2, -1},
+		{0x2CEC, 2, 2, -1}, {0x2CF3, 0, 1, -1}, {0x2D00, 37, 1, -7264}, {0x2D27, 0, 1, -7264}, {0x2D2D, 0, 1, -7264},
+		{0xA641, 44, 2, -1}, {0xA681, 26, 2, -1}, {0xA723, 12, 2, -1}, {0xA733, 60, 2, -1}, {0xA77A, 2, 2, -1},
+		{0xA77F, 8, 2, -1}, {0xA78C, 0, 1, -1}, {0xA791, 2, 2, -1}, {0xA794, 0, 1, 48}, {0xA797, 18, 2, -1},
+		{0xA7B5, 14, 2, -1}, {0xA7C8, 2, 2, -1}, {0xA7CD, 14, 2, -1}, {0xA7F6, 0, 1, -1}, {0xAB4B, 1, 1, 33},
+		{0xAB53, 0, 1, -928}, {0xAB70, 79, 1, -38864}, {0xFF41, 25, 1, -32}, {0x10428, 39, 1, -40}, {0x104D8, 35, 1, -40},
+		{0x10597, 10, 1, -39}, {0x105A3, 14, 1, -39}, {0x105B3, 6, 1, -39}, {0x105BB, 1, 1, -39}, {0x10CC0, 50, 1, -64},
+		{0x10D70, 21, 1, -32}, {0x118C0, 31, 1, -32}, {0x16E60, 31, 1, -32}, {0x16EBB, 24, 1, -27}, {0x1DF41, 0, 1, -1},
+		{0x1DF49, 2, 2, -1}, {0x1DF4E, 0, 1, -1}, {0x1DF52, 0, 1, -1}, {0x1DF69, 6, 2, -1}, {0x1DF73, 12, 2, -1},
+		{0x1E922, 33, 1, -34}
+	};
+
+	static const case_range lowercase_ranges[] =
+	{
+		{0xC0, 22, 1, 32}, {0xD8, 6, 1, 32}, {0x100, 46, 2, 1}, {0x132, 4, 2, 1}, {0x139, 14, 2, 1},
+		{0x14A, 44, 2, 1}, {0x178, 0, 1, -121}, {0x179, 4, 2, 1}, {0x181, 0, 1, 210}, {0x182, 2, 2, 1},
+		{0x186, 0, 1, 206}, {0x187, 0, 1, 1}, {0x189, 1, 1, 205}, {0x18B, 0, 1, 1}, {0x18E, 0, 1, 79},
+		{0x18F, 0, 1, 202}, {0x190, 0, 1, 203}, {0x191, 0, 1, 1}, {0x193, 0, 1, 205}, {0x194, 0, 1, 207},
+		{0x196, 0, 1, 211}, {0x197, 0, 1, 209}, {0x198, 0, 1, 1}, {0x19C, 0, 1, 211}, {0x19D, 0, 1, 213},
+		{0x19F, 0, 1, 214}, {0x1A0, 4, 2, 1}, {0x1A6, 0, 1, 218}, {0x1A7, 0, 1, 1}, {0x1A9, 0, 1, 218},
+		{0x1AC, 0, 1, 1}, {0x1AE, 0, 1, 218}, {0x1AF, 0, 1, 1}, {0x1B1, 1, 1, 217}, {0x1B3, 2, 2, 1},
+		{0x1B7, 0, 1, 219}, {0x1B8, 0, 1, 1}, {0x1BC, 0, 1, 1}, {0x1C4, 0, 1, 2}, {0x1C5, 0, 1, 1},
+		{0x1C7, 0, 1, 2}, {0x1C8, 0, 1, 1}, {0x1CA, 0, 1, 2}, {0x1CB, 16, 2, 1}, {0x1DE, 16, 2, 1},
+		{0x1F1, 0, 1, 2}, {0x1F2, 2, 2, 1}, {0x1F6, 0, 1, -97}, {0x1F7, 0, 1, -56}, {0x1F8, 38, 2, 1},
+		{0x220, 0, 1, -130}, {0x222, 16, 2, 1}, {0x23A, 0, 1, 10795}, {0x23B, 0, 1, 1}, {0x23D, 0, 1, -163},
+		{0x23E, 0, 1, 10792}, {0x241, 0, 1, 1}, {0x243, 0, 1, -195}, {0x244, 0, 1, 69}, {0x245, 0, 1, 71},
+		{0x246, 8, 2, 1}, {0x370, 2, 2, 1}, {0x376, 0, 1, 1}, {0x37F, 0, 1, 116}, {0x386, 0, 1, 38},
+		{0x388, 2, 1, 37}, {0x38C, 0, 1, 64}, {0x38E, 1, 1, 63}, {0x391, 16, 1, 32}, {0x3A3, 8, 1, 32},
+		{0x3CF, 0, 1, 8}, {0x3D8, 22, 2, 1}, {0x3F4, 0, 1, -60}, {0x3F7, 0, 1, 1}, {0x3F9, 0, 1, -7},
+		{0x3FA, 0, 1, 1}, {0x3FD, 2, 1, -130}, {0x400, 15, 1, 80}, {0x410, 31, 1, 32}, {0x460, 32, 2, 1},
+		{0x48A, 52, 2, 1}, {0x4C0, 0, 1, 15}, {0x4C1, 12, 2, 1}, {0x4D0, 94, 2, 1}, {0x531, 37, 1, 48},
+		{0x10A0, 37, 1, 7264}, {0x10C7, 0, 1, 7264}, {0x10CD, 0, 1, 7264}, {0x13A0, 79, 1, 38864}, {0x13F0, 5, 1, 8},
+		{0x1C89, 0, 1, 1}, {0x1C90, 42, 1, -3008}, {0x1CBD, 2, 1, -3008}, {0x1E00, 148, 2, 1}, {0x1E9E, 0, 1, -7615},
+		{0x1EA0, 94, 2, 1}, {0x1F08, 7, 1, -8}, {0x1F18, 5, 1, -8}, {0x1F28, 7, 1, -8}, {0x1F38, 7, 1, -8},
+		{0x1F48, 5, 1, -8}, {0x1F59, 6, 2, -8}, {0x1F68, 7, 1, -8}, {0x1F88, 7, 1, -8}, {0x1F98, 7, 1, -8},
+		{0x1FA8, 7, 1, -8}, {0x1FB8, 1, 1, -8}, {0x1FBA, 1, 1, -74}, {0x1FBC, 0, 1, -9}, {0x1FC8, 3, 1, -86},
+		{0x1FCC, 0, 1, -9}, {0x1FD8, 1, 1, -8}, {0x1FDA, 1, 1, -100}, {0x1FE8, 1, 1, -8}, {0x1FEA, 1, 1, -112},
+		{0x1FEC, 0, 1, -7}, {0x1FF8, 1, 1, -128}, {0x1FFA, 1, 1, -126}, {0x1FFC, 0, 1, -9}, {0x2126, 0, 1, -7517},
+		{0x212A, 0, 1, -8383}, {0x212B, 0, 1, -8262}, {0x2132, 0, 1, 28}, {0x2160, 15, 1, 16}, {0x2183, 0, 1, 1},
+		{0x24B6, 25, 1, 26}, {0x2C00, 47, 1, 48}, {0x2C60, 0, 1, 1}, {0x2C62, 0, 1, -10743}, {0x2C63, 0, 1, -3814},
+		{0x2C64, 0, 1, -10727}, {0x2C67, 4, 2, 1}, {0x2C6D, 0, 1, -10780}, {0x2C6E, 0, 1, -10749}, {0x2C6F, 0, 1, -10783},
+		{0x2C70, 0, 1, -10782}, {0x2C72, 0, 1, 1}, {0x2C75, 0, 1, 1}, {0x2C7E, 1, 1, -10815}, {0x2C80, 98, 2, 1},
+		{0x2CEB, 2, 2, 1}, {0x2CF2, 0, 1, 1}, {0xA640, 44, 2, 1}, {0xA680, 26, 2, 1}, {0xA722, 12, 2, 1},
+		{0xA732, 60, 2, 1}, {0xA779, 2, 2, 1}, {0xA77D, 0, 1, -35332}, {0xA77E, 8, 2, 1}, {0xA78B, 0, 1, 1},
+		{0xA78D, 0, 1, -42280}, {0xA790, 2, 2, 1}, {0xA796, 18, 2, 1}, {0xA7AA, 0, 1, -42308}, {0xA7AB, 0, 1, -42319},
+		{0xA7AC, 0, 1, -42315}, {0xA7AD, 0, 1, -42305}, {0xA7AE, 0, 1, -42308}, {0xA7B0, 0, 1, -42258}, {0xA7B1, 0, 1, -42282},
+		{0xA7B2, 0, 1, -42261}, {0xA7B3, 0, 1, 928}, {0xA7B4, 14, 2, 1}, {0xA7C4, 0, 1, -48}, {0xA7C5, 0, 1, -42307},
+		{0xA7C6, 0, 1, -35384}, {0xA7C7, 2, 2, 1}, {0xA7CB, 0, 1, -42343}, {0xA7CC, 14, 2, 1}, {0xA7DC, 0, 1, -42561},
+		{0xA7DD, 0, 1, -42342}, {0xA7E2, 0, 1, -42342}, {0xA7F5, 0, 1, 1}, {0xAB6C, 1, 1, -33}, {0xFF21, 25, 1, 32},
+		{0x10400, 39, 1, 40}, {0x104B0, 35, 1, 40}, {0x10570, 10, 1, 39}, {0x1057C, 14, 1, 39}, {0x1058C, 6, 1, 39},
+		{0x10594, 1, 1, 39}, {0x10C80, 50, 1, 64}, {0x10D50, 21, 1, 32}, {0x118A0, 31, 1, 32}, {0x16E40, 31, 1, 32},
+		{0x16EA0, 24, 1, 27}, {0x1DF40, 0, 1, 1}, {0x1DF48, 2, 2, 1}, {0x1DF4D, 0, 1, 1}, {0x1DF51, 0, 1, 1},
+		{0x1DF68, 6, 2, 1}, {0x1DF72, 12, 2, 1}, {0x1E900, 33, 1, 34}
+	};
+
+	PUGI_IMPL_FN uint32_t convert_case(uint32_t ch, const case_range* ranges, size_t count)
+	{
+		size_t begin = 0, end = count;
+
+		while (begin < end)
+		{
+			size_t middle = begin + (end - begin) / 2;
+			const case_range& range = ranges[middle];
+
+			if (ch < range.first)
+				end = middle;
+			else if (ch - range.first > range.length)
+				begin = middle + 1;
+			else
+				return (ch - range.first) % range.stride == 0 ? static_cast<uint32_t>(static_cast<int>(ch) + range.delta) : ch;
+		}
+
+		return ch;
+	}
+
+	PUGI_IMPL_FN uint32_t to_upper(uint32_t ch)
+	{
+		if (ch < 128) return ch - 'a' < 26 ? ch - 32 : ch;
+
+		return convert_case(ch, uppercase_ranges, sizeof(uppercase_ranges) / sizeof(uppercase_ranges[0]));
+	}
+
+	PUGI_IMPL_FN uint32_t to_lower(uint32_t ch)
+	{
+		if (ch < 128) return ch - 'A' < 26 ? ch + 32 : ch;
+
+		return convert_case(ch, lowercase_ranges, sizeof(lowercase_ranges) / sizeof(lowercase_ranges[0]));
+	}
+
+	enum case_style_t
+	{
+		case_upper,
+		case_lower,
+		case_title,
+		case_camel,
+		case_snake
+	};
+
+	PUGI_IMPL_FN bool is_title_separator(char_t ch)
+	{
+		switch (ch)
+		{
+		case '!': case '@': case '#': case '$': case '%': case '^': case '&': case '*': case '/': case '\\': case '<': case '>': case ',':
+		case ';': case '{': case '}': case '|': case '[': case ']': case '-': case '_': case '+': case '=': case '(': case ')': case ' ':
+			return true;
+
+		default:
+			return false;
+		}
+	}
+
+	// Write the string in the requested case and return the resulting length; if result is NULL, only the length is computed
+	// ASCII strings never grow, so they can be converted in place
+	PUGI_IMPL_FN size_t change_case(char_t* result, const char_t* s, case_style_t style)
+	{
+	#ifdef PUGIXML_WCHAR_MODE
+		typedef wchar_counter counter;
+		typedef wchar_writer writer;
+	#else
+		typedef utf8_counter counter;
+		typedef utf8_writer writer;
+	#endif
+
+		size_t length = 0;
+		bool start = style == case_title; // whether the next letter starts a word
+
+		while (*s)
+		{
+			const char_t* end = next_char(s);
+			uint32_t ch = decode_char(s, end);
+
+			if (style == case_camel || style == case_snake)
+			{
+				// only letters and spaces are significant; all non-ASCII characters are treated as letters, similarly to XML names
+				if (ch == ' ')
+				{
+					start = true;
+					s = end;
+
+					if (style == case_snake)
+					{
+						if (result) result[length] = '_';
+						length++;
+					}
+					continue;
+				}
+
+				if (ch && ch < 128 && (ch | 32) - 'a' >= 26)
+				{
+					s = end;
+					continue;
 				}
 			}
-			if (::isalpha(ch) && upper_maybe)
+
+			bool upper = style == case_upper || (style != case_lower && style != case_snake && start);
+			uint32_t mapped = upper ? to_upper(ch) : to_lower(ch);
+
+			start = style == case_title && is_title_separator(*s);
+
+			if (mapped != ch)
 			{
-				*write++ = static_cast<char_t>(::toupper(ch));
-			}
-			else *write++ = static_cast<char_t>(::tolower(ch));
+				if (result)
+				{
+					writer::value_type out = reinterpret_cast<writer::value_type>(result + length);
 
-			last = ch;
-		}
-
-		last = ' ';
-
-		// zero-terminate
-		*write = 0;
-
-		return write;
-	}
-
-	PUGI_IMPL_FN char_t* to_lowercase(char_t* buffer)
-	{
-		char_t* write = buffer;
-
-		for (char_t* it = buffer; *it; )
-		{
-			char_t ch = *it++;
-			*write++ = static_cast<char_t>(::tolower(ch));
-		}
-
-		// zero-terminate
-		*write = 0;
-
-		return write;
-	}
-
-	PUGI_IMPL_FN char_t* to_uppercase(char_t* buffer)
-	{
-		char_t* write = buffer;
-
-		for (char_t* it = buffer; *it; )
-		{
-			char_t ch = *it++;
-			*write++ = static_cast<char_t>(::toupper(ch));
-		}
-
-		// zero-terminate
-		*write = 0;
-
-		return write;
-	}
-
-	PUGI_IMPL_FN char_t* to_camelcase(char_t* buffer)
-	{
-		char_t* write = buffer;
-		static bool shouldUpper = false;
-
-		for (char_t* it = buffer; *it; )
-		{
-			char_t ch = *it++;
-			if (::isalpha(ch))
-			{
-				if (shouldUpper) {
-					*write++ = static_cast<char_t>(::toupper(ch));
-					shouldUpper = false;
-				} else {
-					*write++ = static_cast<char_t>(::tolower(ch));
+					if (mapped < 0x10000) writer::low(out, mapped);
+					else writer::high(out, mapped);
 				}
 
-			} else if (ch == ' ') {
-				shouldUpper = true;
+				length = mapped < 0x10000 ? counter::low(length, mapped) : counter::high(length, mapped);
+				s = end;
+			}
+			else
+			{
+				for (; s != end; ++s, ++length)
+					if (result) result[length] = *s;
 			}
 		}
 
-		// zero-terminate
-		*write = 0;
-
-		return write;
+		return length;
 	}
 
-	PUGI_IMPL_FN char_t* to_snakecase(char_t* buffer)
+	PUGI_IMPL_FN xpath_string change_case(xpath_string s, case_style_t style, xpath_allocator* alloc)
 	{
-		char_t* write = buffer;
+		char_t* buffer;
 
-		for (char_t* it = buffer; *it; )
+		if (is_ascii(s.c_str()))
 		{
-			char_t ch = *it++;
-			if (::isalpha(ch))
-			{
-				*write++ = static_cast<char_t>(::tolower(ch));
-			} else if (ch == ' ') {
-				*write++ = '_';
-			}
+			buffer = s.data(alloc);
+		}
+		else
+		{
+			size_t length = change_case(NULL, s.c_str(), style);
+
+			buffer = static_cast<char_t*>(alloc->allocate((length + 1) * sizeof(char_t)));
 		}
 
-		// zero-terminate
-		*write = 0;
+		if (!buffer) return xpath_string();
 
-		return write;
+		size_t length = change_case(buffer, s.c_str(), style);
+		buffer[length] = 0;
+
+		return xpath_string::from_heap_preallocated(buffer, buffer + length);
 	}
 
 	PUGI_IMPL_FN const char_t* qualified_name(const xpath_node& node)
@@ -9373,6 +9584,45 @@ PUGI_IMPL_NS_BEGIN
 		*write = 0;
 
 		return write;
+	}
+
+	// Same as above for strings with characters that consist of several units; if result is NULL, only the resulting length is computed
+	PUGI_IMPL_FN size_t translate_chars(char_t* result, const char_t* s, const char_t* from, const char_t* to)
+	{
+		size_t length = 0;
+
+		while (*s)
+		{
+			const char_t* end = next_char(s);
+			const char_t* begin = s;
+			const char_t* t = to;
+
+			for (const char_t* f = from; *f; )
+			{
+				const char_t* f_end = next_char(f);
+
+				if (*f == *s && f_end - f == end - s && memcmp(f, s, static_cast<size_t>(end - s) * sizeof(char_t)) == 0)
+				{
+					// replace, or remove if there is no corresponding character
+					begin = t;
+					end = *t ? next_char(t) : t;
+					break;
+				}
+
+				f = f_end;
+				if (*t) t = next_char(t);
+			}
+
+			// begin points into s if the character was not found
+			const char_t* next = next_char(s);
+
+			for (; begin != end; ++begin, ++length)
+				if (result) result[length] = *begin;
+
+			s = next;
+		}
+
+		return length;
 	}
 
 	PUGI_IMPL_FN unsigned char* translate_table_generate(xpath_allocator* alloc, const char_t* from, const char_t* to)
@@ -11356,14 +11606,14 @@ PUGI_IMPL_NS_BEGIN
 			{
 				xpath_allocator_capture cr(stack.result);
 
-				return static_cast<double>(string_value(c.n, stack.result).length());
+				return static_cast<double>(char_count(string_value(c.n, stack.result).c_str()));
 			}
 
 			case ast_func_string_length_1:
 			{
 				xpath_allocator_capture cr(stack.result);
 
-				return static_cast<double>(_left->eval_string(c, stack).length());
+				return static_cast<double>(char_count(_left->eval_string(c, stack).c_str()));
 			}
 
 			case ast_func_number_0:
@@ -11601,7 +11851,7 @@ PUGI_IMPL_NS_BEGIN
 				xpath_stack swapped_stack = {stack.temp, stack.result};
 
 				xpath_string s = _left->eval_string(c, swapped_stack);
-				size_t s_length = s.length();
+				size_t s_length = s.length(); // in units, which is an upper bound for the number of characters
 
 				double first = round_nearest(_right->eval_number(c, stack));
 
@@ -11611,8 +11861,8 @@ PUGI_IMPL_NS_BEGIN
 				size_t pos = first < 1 ? 1 : static_cast<size_t>(first);
 				assert(1 <= pos && pos <= s_length + 1);
 
-				const char_t* rbegin = s.c_str() + (pos - 1);
-				const char_t* rend = s.c_str() + s.length();
+				const char_t* rbegin = skip_chars(s.c_str(), pos - 1);
+				const char_t* rend = s.c_str() + s_length;
 
 				return s.uses_heap() ? xpath_string::from_heap(rbegin, rend, stack.result) : xpath_string::from_const(rbegin);
 			}
@@ -11624,7 +11874,7 @@ PUGI_IMPL_NS_BEGIN
 				xpath_stack swapped_stack = {stack.temp, stack.result};
 
 				xpath_string s = _left->eval_string(c, swapped_stack);
-				size_t s_length = s.length();
+				size_t s_length = s.length(); // in units, which is an upper bound for the number of characters
 
 				double first = round_nearest(_right->eval_number(c, stack));
 				double last = first + round_nearest(_right->_next->eval_number(c, stack));
@@ -11638,10 +11888,10 @@ PUGI_IMPL_NS_BEGIN
 				size_t end = last >= static_cast<double>(s_length + 1) ? s_length + 1 : static_cast<size_t>(last);
 
 				assert(1 <= pos && pos <= end && end <= s_length + 1);
-				const char_t* rbegin = s.c_str() + (pos - 1);
-				const char_t* rend = s.c_str() + (end - 1);
+				const char_t* rbegin = skip_chars(s.c_str(), pos - 1);
+				const char_t* rend = end == s_length + 1 ? s.c_str() + s_length : skip_chars(rbegin, end - pos);
 
-				return (end == s_length + 1 && !s.uses_heap()) ? xpath_string::from_const(rbegin) : xpath_string::from_heap(rbegin, rend, stack.result);
+				return (*rend == 0 && !s.uses_heap()) ? xpath_string::from_const(rbegin) : xpath_string::from_heap(rbegin, rend, stack.result);
 			}
 
 			case ast_func_normalize_space_0:
@@ -11677,6 +11927,19 @@ PUGI_IMPL_NS_BEGIN
 				xpath_string s = _left->eval_string(c, stack);
 				xpath_string from = _right->eval_string(c, swapped_stack);
 				xpath_string to = _right->_next->eval_string(c, swapped_stack);
+
+				if (!is_ascii(from.c_str()) || !is_ascii(to.c_str()))
+				{
+					size_t length = translate_chars(NULL, s.c_str(), from.c_str(), to.c_str());
+
+					char_t* result = static_cast<char_t*>(stack.result->allocate((length + 1) * sizeof(char_t)));
+					if (!result) return xpath_string();
+
+					translate_chars(result, s.c_str(), from.c_str(), to.c_str());
+					result[length] = 0;
+
+					return xpath_string::from_heap_preallocated(result, result + length);
+				}
 
 				char_t* begin = s.data(stack.result);
 				if (!begin) return xpath_string();
@@ -11717,64 +11980,19 @@ PUGI_IMPL_NS_BEGIN
 			}
 
 			case ast_func_title_case:
-			{
-				xpath_string s = _left->eval_string(c, stack);
-
-				char_t* begin = s.data(stack.result);
-				if (!begin) return xpath_string();
-
-				char_t* end = to_titlecase(begin);
-
-				return xpath_string::from_heap_preallocated(begin, end);
-			}
+				return change_case(_left->eval_string(c, stack), case_title, stack.result);
 
 			case ast_func_lower_case:
-			{
-				xpath_string s = _left->eval_string(c, stack);
-
-				char_t* begin = s.data(stack.result);
-				if (!begin) return xpath_string();
-
-				char_t* end = to_lowercase(begin);
-
-				return xpath_string::from_heap_preallocated(begin, end);
-			}
+				return change_case(_left->eval_string(c, stack), case_lower, stack.result);
 
 			case ast_func_upper_case:
-			{
-				xpath_string s = _left->eval_string(c, stack);
-
-				char_t* begin = s.data(stack.result);
-				if (!begin) return xpath_string();
-
-				char_t* end = to_uppercase(begin);
-
-				return xpath_string::from_heap_preallocated(begin, end);
-			}
+				return change_case(_left->eval_string(c, stack), case_upper, stack.result);
 
 			case ast_func_camel_case:
-			{
-				xpath_string s = _left->eval_string(c, stack);
-
-				char_t* begin = s.data(stack.result);
-				if (!begin) return xpath_string();
-
-				char_t* end = to_camelcase(begin);
-
-				return xpath_string::from_heap_preallocated(begin, end);
-			}
+				return change_case(_left->eval_string(c, stack), case_camel, stack.result);
 
 			case ast_func_snake_case:
-			{
-				xpath_string s = _left->eval_string(c, stack);
-
-				char_t* begin = s.data(stack.result);
-				if (!begin) return xpath_string();
-
-				char_t* end = to_snakecase(begin);
-
-				return xpath_string::from_heap_preallocated(begin, end);
-			}
+				return change_case(_left->eval_string(c, stack), case_snake, stack.result);
 
 			case ast_func_string_join_1:
 			case ast_func_string_join_2:

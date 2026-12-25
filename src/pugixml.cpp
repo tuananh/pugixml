@@ -9153,9 +9153,24 @@ PUGI_IMPL_NS_BEGIN
 			0x1FF7, 0x1FFC, 0xFB00, 0xFB01, 0xFB02, 0xFB03, 0xFB04, 0xFB05,
 			0xFB06, 0xFB13, 0xFB14, 0xFB15, 0xFB16, 0xFB17
 		};
-		for (size_t i = 0; i < sizeof(chars) / sizeof(chars[0]); ++i)
-			if (chars[i] == ch)
+
+		// the list is sorted
+		size_t begin = 0;
+		size_t end = sizeof(chars) / sizeof(chars[0]);
+
+		while (begin < end)
+		{
+			size_t middle = begin + (end - begin) / 2;
+
+			if (chars[middle] == ch)
 				return true;
+
+			if (chars[middle] < ch)
+				begin = middle + 1;
+			else
+				end = middle;
+		}
+
 		return false;
 	}
 #endif
@@ -9174,6 +9189,8 @@ PUGI_IMPL_NS_BEGIN
 	{
 	#ifdef PUGIXML_WCHAR_MODE
 		uint32_t value = static_cast<uint32_t>(ch);
+		if (value < 128)
+			return value - 'A' < 26 ? static_cast<char_t>(value + 32) : ch;
 		if (value == 0x130) // maps to two characters in full Unicode casing
 			return ch;
 		wint_t mapped = ::towlower(static_cast<wint_t>(value));
@@ -9187,10 +9204,13 @@ PUGI_IMPL_NS_BEGIN
 	{
 	#ifdef PUGIXML_WCHAR_MODE
 		uint32_t value = static_cast<uint32_t>(ch);
-		if (is_case_multi_upper(value))
-			return ch;
+		if (value < 128)
+			return value - 'a' < 26 ? static_cast<char_t>(value - 32) : ch;
 		wint_t mapped = ::towupper(static_cast<wint_t>(value));
-		return mapped == static_cast<wint_t>(WEOF) ? ch : static_cast<char_t>(mapped);
+		// most characters don't change, so the list is only searched for those that do
+		if (mapped == static_cast<wint_t>(value) || mapped == static_cast<wint_t>(WEOF) || is_case_multi_upper(value))
+			return ch;
+		return static_cast<char_t>(mapped);
 	#else
 		return static_cast<char_t>(::toupper(static_cast<unsigned char>(ch)));
 	#endif

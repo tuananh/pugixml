@@ -25,6 +25,27 @@ TEST_XML(xpath_function_case, "<node>hello wORLd</node>")
     CHECK_XPATH_STRING(n, STR("snake-case(.)"), STR("hello_world"));
 }
 
+TEST_XML(xpath_function_case_words, "<node/>")
+{
+	xml_node n = doc.child(STR("node"));
+
+	// digits are kept
+	CHECK_XPATH_STRING(n, STR("snake-case('Room 2')"), STR("room_2"));
+	CHECK_XPATH_STRING(n, STR("camel-case('Room 2 b')"), STR("room2B"));
+	CHECK_XPATH_STRING(n, STR("camel-case('a1 b2')"), STR("a1B2"));
+	CHECK_XPATH_STRING(n, STR("camel-case('the 2nd item')"), STR("the2ndItem"));
+
+	// hyphens and underscores separate words
+	CHECK_XPATH_STRING(n, STR("snake-case('Hello-World_foo')"), STR("hello_world_foo"));
+	CHECK_XPATH_STRING(n, STR("camel-case('Hello-World_foo')"), STR("helloWorldFoo"));
+	CHECK_XPATH_STRING(n, STR("snake-case('_id')"), STR("_id"));
+	CHECK_XPATH_STRING(n, STR("camel-case('_id')"), STR("id"));
+
+	// other punctuation is dropped
+	CHECK_XPATH_STRING(n, STR("snake-case('a.b, c!')"), STR("ab_c"));
+	CHECK_XPATH_STRING(n, STR("camel-case('a.b, c!')"), STR("abC"));
+}
+
 TEST_XML(xpath_function_string_join, "<nodes><node>node 1</node><node>node 2</node></nodes>")
 {
 	xml_node n = doc.child(STR("nodes"));

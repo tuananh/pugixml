@@ -9185,6 +9185,16 @@ PUGI_IMPL_NS_BEGIN
 	#endif
 	}
 
+	PUGI_IMPL_FN bool is_string_digit(char_t ch)
+	{
+		return ch >= '0' && ch <= '9';
+	}
+
+	PUGI_IMPL_FN bool is_word_separator(char_t ch)
+	{
+		return ch == ' ' || ch == '-' || ch == '_';
+	}
+
 	PUGI_IMPL_FN char_t to_lower_char(char_t ch)
 	{
 	#ifdef PUGIXML_WCHAR_MODE
@@ -9292,7 +9302,11 @@ PUGI_IMPL_NS_BEGIN
 					*write++ = to_lower_char(ch);
 				}
 
-			} else if (ch == ' ') {
+			} else if (is_string_digit(ch)) {
+				*write++ = ch;
+				shouldUpper = false;
+			} else if (ch == ' ' || (is_word_separator(ch) && write != buffer)) {
+				// a leading '-' or '_' does not start a new word
 				shouldUpper = true;
 			}
 		}
@@ -9313,7 +9327,9 @@ PUGI_IMPL_NS_BEGIN
 			if (is_string_letter(ch))
 			{
 				*write++ = to_lower_char(ch);
-			} else if (ch == ' ') {
+			} else if (is_string_digit(ch)) {
+				*write++ = ch;
+			} else if (is_word_separator(ch)) {
 				*write++ = '_';
 			}
 		}

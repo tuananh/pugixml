@@ -8612,6 +8612,14 @@ PUGI_IMPL_NS_BEGIN
 		return *pattern == 0;
 	}
 
+	PUGI_IMPL_FN bool ends_with(const char_t* string, const char_t* pattern)
+	{
+		size_t string_length = strlength(string);
+		size_t pattern_length = strlength(pattern);
+
+		return pattern_length <= string_length && strequal(string + (string_length - pattern_length), pattern);
+	}
+
 	PUGI_IMPL_FN const char_t* find_char(const char_t* s, char_t c)
 	{
 	#ifdef PUGIXML_WCHAR_MODE
@@ -9130,6 +9138,55 @@ PUGI_IMPL_NS_BEGIN
 		// same as round_nearest, but returns -0 for [-0.5, -0]
 		// ceil is used to differentiate between +0 and -0 (we return -0 for [-0.5, -0] and +0 for +0)
 		return (value >= -0.5 && value <= 0) ? ceil(value) : floor(value + 0.5);
+	}
+
+	// Rounds to a number of decimals, or to tens, hundreds and so on if it is negative; ties go towards +infinity.
+	// This works on the decimal digits that string() gives, so that 1.005 gives 1.01 with 2 decimals.
+	PUGI_IMPL_FN double round_to_precision(double value, double precision)
+	{
+		if (is_nan(precision)) return precision;
+		if (value == 0 || is_nan(value) || is_nan(value - value)) return value; // is_nan(value - value) detects infinity
+
+		// no double has digits outside of this range
+		if (precision > 400) return value;
+		if (precision < -400) return value < 0 ? -0.0 : 0.0;
+
+		int decimals = static_cast<int>(round_nearest(precision));
+
+		char buffer[32];
+		char* digits;
+		int exponent;
+		convert_number_to_mantissa_exponent(value, buffer, &digits, &exponent);
+
+		// the number of digits to keep
+		int keep = exponent + decimals;
+		int length = static_cast<int>(strlen(digits));
+
+		if (keep >= length)
+		{
+			// nothing to round, but shorter numbers still lose the digits that string() hides
+			if (length > DBL_DIG) return value;
+
+			decimals = length - exponent;
+			keep = length;
+		}
+
+		double result = 0;
+
+		if (keep >= 0)
+		{
+			for (int i = 0; i < keep; ++i) result = result * 10 + (digits[i] - '0');
+
+			// there are no trailing zeros, so a tie is a 5 at the end
+			char next = digits[keep];
+			if (next > '5' || (next == '5' && (value > 0 || digits[keep + 1]))) result += 1;
+		}
+
+		// let strtod scale the number, since a multiplication would add an error
+		PUGI_IMPL_SNPRINTF(buffer, "%.0fe%d", result, -decimals);
+		result = strtod(buffer, NULL);
+
+		return value < 0 ? -result : result;
 	}
 
 #ifdef PUGIXML_WCHAR_MODE
@@ -10360,7 +10417,7 @@ PUGI_IMPL_NS_BEGIN
 		ast_func_sum,					// sum(left)
 		ast_func_floor,					// floor(left)
 		ast_func_ceiling,				// ceiling(left)
-		ast_func_round,					// round(left)
+		ast_func_round,					// round(left) or round(left, right)
 		ast_func_title_case,			// title-case(left)
 		ast_func_lower_case,			// lower-case(left)
 		ast_func_upper_case,			// upper-case(left)
@@ -10370,6 +10427,14 @@ PUGI_IMPL_NS_BEGIN
 		ast_func_string_join_2,			// string-join(left, right),
 		ast_func_raw_0,					// raw()
 		ast_func_raw_1,					// raw(left)
+		ast_func_ends_with,				// ends-with(left, right)
+		ast_func_exists,				// exists(left)
+		ast_func_empty,					// empty(left)
+		ast_func_abs,					// abs(left)
+		ast_func_min,					// min(left)
+		ast_func_max,					// max(left)
+		ast_func_avg,					// avg(left)
+		ast_func_distinct_values,		// distinct-values(left)
 		ast_step,						// process set left with step
 		ast_step_root,					// select root node
 
@@ -10429,6 +10494,42 @@ PUGI_IMPL_NS_BEGIN
 	};
 
 	template <axis_t N> const axis_t axis_to_type<N>::axis = N;
+
+	// Keep the first node, in document order, of every distinct string value.
+	PUGI_IMPL_FN void remove_duplicate_values(xpath_node_set_raw& ns, xpath_allocator* alloc)
+	{
+		ns.sort_do();
+
+		if (ns.size() < 2) return;
+
+		xpath_allocator_capture cr(alloc);
+
+		size_t hash_size = 1;
+		while (hash_size < ns.size() + ns.size() / 2) hash_size *= 2;
+
+		const char_t** values = static_cast<const char_t**>(alloc->allocate(hash_size * sizeof(const char_t*)));
+		if (!values) return;
+
+		memset(values, 0, hash_size * sizeof(const char_t*));
+
+		xpath_node* write = ns.begin();
+
+		for (xpath_node* it = ns.begin(); it != ns.end(); ++it)
+		{
+			const char_t* value = string_value(*it, alloc).c_str();
+
+			size_t bucket = hash_string(value) & (hash_size - 1);
+			while (values[bucket] && !strequal(values[bucket], value)) bucket = (bucket + 1) & (hash_size - 1);
+
+			if (!values[bucket])
+			{
+				values[bucket] = value;
+				*write++ = *it;
+			}
+		}
+
+		ns.truncate(write);
+	}
 
 	class xpath_ast_node
 	{
@@ -11310,10 +11411,22 @@ PUGI_IMPL_NS_BEGIN
 				return find_substring(lr.c_str(), rr.c_str()) != NULL;
 			}
 
+			case ast_func_ends_with:
+			{
+				xpath_allocator_capture cr(stack.result);
+
+				xpath_string lr = _left->eval_string(c, stack);
+				xpath_string rr = _right->eval_string(c, stack);
+
+				return ends_with(lr.c_str(), rr.c_str());
+			}
+
 			case ast_func_boolean:
+			case ast_func_exists:
 				return _left->eval_boolean(c, stack);
 
 			case ast_func_not:
+			case ast_func_empty:
 				return !_left->eval_boolean(c, stack);
 
 			case ast_func_true:
@@ -11472,6 +11585,7 @@ PUGI_IMPL_NS_BEGIN
 				return _left->eval_number(c, stack);
 
 			case ast_func_sum:
+			case ast_func_avg:
 			{
 				xpath_allocator_capture cr(stack.result);
 
@@ -11486,8 +11600,36 @@ PUGI_IMPL_NS_BEGIN
 					r += convert_string_to_number(string_value(*it, stack.result).c_str());
 				}
 
+				if (_type == ast_func_sum) return r;
+
+				return ns.empty() ? gen_nan() : r / static_cast<double>(ns.size());
+			}
+
+			case ast_func_min:
+			case ast_func_max:
+			{
+				xpath_allocator_capture cr(stack.result);
+
+				xpath_node_set_raw ns = _left->eval_node_set(c, stack, nodeset_eval_all);
+
+				double r = gen_nan();
+
+				for (const xpath_node* it = ns.begin(); it != ns.end(); ++it)
+				{
+					xpath_allocator_capture cri(stack.result);
+
+					double v = convert_string_to_number(string_value(*it, stack.result).c_str());
+					if (is_nan(v)) return v;
+
+					if (it == ns.begin() || (_type == ast_func_min ? v < r : v > r))
+						r = v;
+				}
+
 				return r;
 			}
+
+			case ast_func_abs:
+				return fabs(_left->eval_number(c, stack));
 
 			case ast_func_floor:
 			{
@@ -11504,7 +11646,11 @@ PUGI_IMPL_NS_BEGIN
 			}
 
 			case ast_func_round:
-				return round_nearest_nzero(_left->eval_number(c, stack));
+			{
+				double value = _left->eval_number(c, stack);
+
+				return _right ? round_to_precision(value, _right->eval_number(c, stack)) : round_nearest_nzero(value);
+			}
 
 			case ast_opt_select_attribute:
 			{
@@ -12060,6 +12206,15 @@ PUGI_IMPL_NS_BEGIN
 			case ast_func_id:
 				return xpath_node_set_raw();
 
+			case ast_func_distinct_values:
+			{
+				xpath_node_set_raw ns = _left->eval_node_set(c, stack, eval);
+
+				remove_duplicate_values(ns, stack.temp);
+
+				return ns;
+			}
+
 			case ast_step:
 			{
 				switch (_axis)
@@ -12405,6 +12560,17 @@ PUGI_IMPL_NS_BEGIN
 		{
 			switch (name.begin[0])
 			{
+			case 'a':
+				if (name == PUGIXML_TEXT("abs") && argc == 1)
+					return alloc_node(ast_func_abs, xpath_type_number, args[0]);
+				else if (name == PUGIXML_TEXT("avg") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_avg, xpath_type_number, args[0]);
+				}
+
+				break;
+
 			case 'b':
 				if (name == PUGIXML_TEXT("boolean") && argc == 1)
 					return alloc_node(ast_func_boolean, xpath_type_boolean, args[0]);
@@ -12425,6 +12591,31 @@ PUGI_IMPL_NS_BEGIN
 					return alloc_node(ast_func_ceiling, xpath_type_number, args[0]);
 				else if (name == PUGIXML_TEXT("camel-case") && argc == 1)
 					return alloc_node(ast_func_camel_case, xpath_type_string, args[0]);
+				break;
+
+			case 'd':
+				if (name == PUGIXML_TEXT("distinct-values") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_distinct_values, xpath_type_node_set, args[0]);
+				}
+
+				break;
+
+			case 'e':
+				if (name == PUGIXML_TEXT("ends-with") && argc == 2)
+					return alloc_node(ast_func_ends_with, xpath_type_boolean, args[0], args[1]);
+				else if (name == PUGIXML_TEXT("exists") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_exists, xpath_type_boolean, args[0]);
+				}
+				else if (name == PUGIXML_TEXT("empty") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_empty, xpath_type_boolean, args[0]);
+				}
+
 				break;
 
 			case 'f':
@@ -12456,6 +12647,20 @@ PUGI_IMPL_NS_BEGIN
 
 				break;
 
+			case 'm':
+				if (name == PUGIXML_TEXT("min") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_min, xpath_type_number, args[0]);
+				}
+				else if (name == PUGIXML_TEXT("max") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_max, xpath_type_number, args[0]);
+				}
+
+				break;
+
 			case 'n':
 				if (name == PUGIXML_TEXT("name") && argc <= 1)
 				{
@@ -12483,10 +12688,11 @@ PUGI_IMPL_NS_BEGIN
 				break;
 
 			case 'r':
-				if (name == PUGIXML_TEXT("round") && argc == 1)
-					return alloc_node(ast_func_round, xpath_type_number, args[0]);
+				if (name == PUGIXML_TEXT("round") && (argc == 1 || argc == 2))
+					return alloc_node(ast_func_round, xpath_type_number, args[0], argc == 2 ? args[1] : NULL);
 				if (name == PUGIXML_TEXT("raw") && argc <= 1)
 				{
+					if (argc == 1 && args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
 					return alloc_node(argc == 0 ? ast_func_raw_0 : ast_func_raw_1, xpath_type_string, args[0]);
 				}
 
@@ -12512,10 +12718,11 @@ PUGI_IMPL_NS_BEGIN
 				}
 				else if (name == PUGIXML_TEXT("snake-case") && argc == 1)
 					return alloc_node(ast_func_snake_case, xpath_type_string, args[0]);
-				else if (name == PUGIXML_TEXT("string-join") && argc == 1)
-					return alloc_node(ast_func_string_join_1, xpath_type_string, args[0]);
-				else if (name == PUGIXML_TEXT("string-join") && argc == 2)
-					return alloc_node(ast_func_string_join_2, xpath_type_string, args[0], args[1]);
+				else if (name == PUGIXML_TEXT("string-join") && (argc == 1 || argc == 2))
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(argc == 1 ? ast_func_string_join_1 : ast_func_string_join_2, xpath_type_string, args[0], args[1]);
+				}
 				break;
 
 			case 't':

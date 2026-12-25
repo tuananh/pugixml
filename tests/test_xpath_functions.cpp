@@ -143,8 +143,8 @@ TEST(xpath_number_round)
 	CHECK_XPATH_STRING(c, STR("string(round(1 div 0))"), STR("Infinity"));
 	CHECK_XPATH_STRING(c, STR("string(round(-1 div 0))"), STR("-Infinity"));
 
-	// round with 2 arguments
-	CHECK_XPATH_FAIL(STR("round(1, 2)"));
+	// round with 3 arguments
+	CHECK_XPATH_FAIL(STR("round(1, 2, 3)"));
 
 	// round with argument in range [-0.5, -0] should result in minus zero
 	CHECK_XPATH_STRING(c, STR("string(1 div round(0))"), STR("Infinity"));

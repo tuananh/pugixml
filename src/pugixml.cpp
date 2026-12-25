@@ -10446,35 +10446,6 @@ PUGI_IMPL_NS_BEGIN
 
 	template <axis_t N> const axis_t axis_to_type<N>::axis = N;
 
-	struct xpath_node_value
-	{
-		const char_t* value;
-		xpath_node* node;
-
-		bool operator==(const xpath_node_value& rhs) const
-		{
-			return node == rhs.node;
-		}
-	};
-
-	struct xpath_node_value_comparator
-	{
-		bool operator()(const xpath_node_value& lhs, const xpath_node_value& rhs) const
-		{
-			const char_t* l = lhs.value;
-			const char_t* r = rhs.value;
-
-			while (*l && *l == *r)
-			{
-				l++;
-				r++;
-			}
-
-			// nodes with the same value stay in document order
-			return *l == *r ? lhs.node < rhs.node : *l < *r;
-		}
-	};
-
 	// Keep the first node, in document order, of every distinct string value.
 	PUGI_IMPL_FN void remove_duplicate_values(xpath_node_set_raw& ns, xpath_allocator* alloc)
 	{
@@ -10484,27 +10455,29 @@ PUGI_IMPL_NS_BEGIN
 
 		xpath_allocator_capture cr(alloc);
 
-		size_t size = ns.size();
+		size_t hash_size = 1;
+		while (hash_size < ns.size() + ns.size() / 2) hash_size *= 2;
 
-		xpath_node_value* values = static_cast<xpath_node_value*>(alloc->allocate(size * sizeof(xpath_node_value)));
+		const char_t** values = static_cast<const char_t**>(alloc->allocate(hash_size * sizeof(const char_t*)));
 		if (!values) return;
 
-		for (size_t i = 0; i < size; ++i)
-		{
-			values[i].node = ns.begin() + i;
-			values[i].value = string_value(*values[i].node, alloc).c_str();
-		}
-
-		sort(values, values + size, xpath_node_value_comparator());
-
-		for (size_t i = 1; i < size; ++i)
-			if (strequal(values[i - 1].value, values[i].value))
-				*values[i].node = xpath_node();
+		memset(values, 0, hash_size * sizeof(const char_t*));
 
 		xpath_node* write = ns.begin();
 
 		for (xpath_node* it = ns.begin(); it != ns.end(); ++it)
-			if (*it) *write++ = *it;
+		{
+			const char_t* value = string_value(*it, alloc).c_str();
+
+			size_t bucket = hash_string(value) & (hash_size - 1);
+			while (values[bucket] && !strequal(values[bucket], value)) bucket = (bucket + 1) & (hash_size - 1);
+
+			if (!values[bucket])
+			{
+				values[bucket] = value;
+				*write++ = *it;
+			}
+		}
 
 		ns.truncate(write);
 	}
@@ -11563,6 +11536,7 @@ PUGI_IMPL_NS_BEGIN
 				return _left->eval_number(c, stack);
 
 			case ast_func_sum:
+			case ast_func_avg:
 			{
 				xpath_allocator_capture cr(stack.result);
 
@@ -11577,19 +11551,19 @@ PUGI_IMPL_NS_BEGIN
 					r += convert_string_to_number(string_value(*it, stack.result).c_str());
 				}
 
-				return r;
+				if (_type == ast_func_sum) return r;
+
+				return ns.empty() ? gen_nan() : r / static_cast<double>(ns.size());
 			}
 
 			case ast_func_min:
 			case ast_func_max:
-			case ast_func_avg:
 			{
 				xpath_allocator_capture cr(stack.result);
 
 				xpath_node_set_raw ns = _left->eval_node_set(c, stack, nodeset_eval_all);
-				if (ns.empty()) return gen_nan();
 
-				double r = 0;
+				double r = gen_nan();
 
 				for (const xpath_node* it = ns.begin(); it != ns.end(); ++it)
 				{
@@ -11598,13 +11572,11 @@ PUGI_IMPL_NS_BEGIN
 					double v = convert_string_to_number(string_value(*it, stack.result).c_str());
 					if (is_nan(v)) return v;
 
-					if (_type == ast_func_avg)
-						r += v;
-					else if (it == ns.begin() || (_type == ast_func_min ? v < r : v > r))
+					if (it == ns.begin() || (_type == ast_func_min ? v < r : v > r))
 						r = v;
 				}
 
-				return _type == ast_func_avg ? r / static_cast<double>(ns.size()) : r;
+				return r;
 			}
 
 			case ast_func_abs:

@@ -9140,6 +9140,55 @@ PUGI_IMPL_NS_BEGIN
 		return (value >= -0.5 && value <= 0) ? ceil(value) : floor(value + 0.5);
 	}
 
+	// Rounds to a number of decimals, or to tens, hundreds and so on if it is negative; ties go towards +infinity.
+	// This works on the decimal digits that string() gives, so that 1.005 gives 1.01 with 2 decimals.
+	PUGI_IMPL_FN double round_to_precision(double value, double precision)
+	{
+		if (is_nan(precision)) return precision;
+		if (value == 0 || is_nan(value) || is_nan(value - value)) return value; // is_nan(value - value) detects infinity
+
+		// no double has digits outside of this range
+		if (precision > 400) return value;
+		if (precision < -400) return value < 0 ? -0.0 : 0.0;
+
+		int decimals = static_cast<int>(round_nearest(precision));
+
+		char buffer[32];
+		char* digits;
+		int exponent;
+		convert_number_to_mantissa_exponent(value, buffer, &digits, &exponent);
+
+		// the number of digits to keep
+		int keep = exponent + decimals;
+		int length = static_cast<int>(strlen(digits));
+
+		if (keep >= length)
+		{
+			// nothing to round, but shorter numbers still lose the digits that string() hides
+			if (length > DBL_DIG) return value;
+
+			decimals = length - exponent;
+			keep = length;
+		}
+
+		double result = 0;
+
+		if (keep >= 0)
+		{
+			for (int i = 0; i < keep; ++i) result = result * 10 + (digits[i] - '0');
+
+			// there are no trailing zeros, so a tie is a 5 at the end
+			char next = digits[keep];
+			if (next > '5' || (next == '5' && (value > 0 || digits[keep + 1]))) result += 1;
+		}
+
+		// let strtod scale the number, since a multiplication would add an error
+		PUGI_IMPL_SNPRINTF(buffer, "%.0fe%d", result, -decimals);
+		result = strtod(buffer, NULL);
+
+		return value < 0 ? -result : result;
+	}
+
 #ifdef PUGIXML_WCHAR_MODE
 	PUGI_IMPL_FN bool is_case_multi_upper(uint32_t ch)
 	{
@@ -10368,7 +10417,7 @@ PUGI_IMPL_NS_BEGIN
 		ast_func_sum,					// sum(left)
 		ast_func_floor,					// floor(left)
 		ast_func_ceiling,				// ceiling(left)
-		ast_func_round,					// round(left)
+		ast_func_round,					// round(left) or round(left, right)
 		ast_func_title_case,			// title-case(left)
 		ast_func_lower_case,			// lower-case(left)
 		ast_func_upper_case,			// upper-case(left)
@@ -11597,7 +11646,11 @@ PUGI_IMPL_NS_BEGIN
 			}
 
 			case ast_func_round:
-				return round_nearest_nzero(_left->eval_number(c, stack));
+			{
+				double value = _left->eval_number(c, stack);
+
+				return _right ? round_to_precision(value, _right->eval_number(c, stack)) : round_nearest_nzero(value);
+			}
 
 			case ast_opt_select_attribute:
 			{
@@ -12635,8 +12688,8 @@ PUGI_IMPL_NS_BEGIN
 				break;
 
 			case 'r':
-				if (name == PUGIXML_TEXT("round") && argc == 1)
-					return alloc_node(ast_func_round, xpath_type_number, args[0]);
+				if (name == PUGIXML_TEXT("round") && (argc == 1 || argc == 2))
+					return alloc_node(ast_func_round, xpath_type_number, args[0], argc == 2 ? args[1] : NULL);
 				if (name == PUGIXML_TEXT("raw") && argc <= 1)
 				{
 					if (argc == 1 && args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");

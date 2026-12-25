@@ -227,7 +227,7 @@ TEST(xpath_xalan_error_math)
 	CHECK_XPATH_FAIL(STR("floor()"));
 	CHECK_XPATH_FAIL(STR("ceiling(8,7)"));
 	CHECK_XPATH_FAIL(STR("ceiling()"));
-	CHECK_XPATH_FAIL(STR("round(8,7)"));
+	CHECK_XPATH_FAIL(STR("round(8,7,6)"));
 	CHECK_XPATH_FAIL(STR("round()"));
 }
 

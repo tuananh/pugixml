@@ -140,6 +140,51 @@ TEST(xpath_function_abs)
 	CHECK_XPATH_STRING(c, STR("string(abs(-1 div 0))"), STR("Infinity"));
 }
 
+TEST(xpath_function_round_precision)
+{
+	xml_node c;
+
+	CHECK_XPATH_NUMBER(c, STR("round(12.345, 1)"), 12.3);
+	CHECK_XPATH_NUMBER(c, STR("round(12.345, 2)"), 12.35);
+	CHECK_XPATH_NUMBER(c, STR("round(12.345, 3)"), 12.345);
+	CHECK_XPATH_NUMBER(c, STR("round(12.345, 10)"), 12.345);
+	CHECK_XPATH_NUMBER(c, STR("round('12.345', '2')"), 12.35);
+	CHECK_XPATH_NUMBER(c, STR("round(7.5, 0)"), 8);
+
+	// the decimal digits count, not the binary value
+	CHECK_XPATH_STRING(c, STR("string(round(1.005, 2))"), STR("1.01"));
+	CHECK_XPATH_STRING(c, STR("string(round(1.255, 2))"), STR("1.26"));
+	CHECK_XPATH_BOOLEAN(c, STR("round(0.1 + 0.2, 2) = 0.3"), true);
+	CHECK_XPATH_NUMBER(c, STR("round(9007199254740991, 2)"), 9007199254740991.0);
+
+	// carry
+	CHECK_XPATH_NUMBER(c, STR("round(9.999, 2)"), 10);
+	CHECK_XPATH_NUMBER(c, STR("round(0.05, 1)"), 0.1);
+	CHECK_XPATH_NUMBER(c, STR("round(0.04, 1)"), 0);
+	CHECK_XPATH_NUMBER(c, STR("round(0.009, 1)"), 0);
+
+	// ties go towards positive infinity
+	CHECK_XPATH_NUMBER(c, STR("round(-1.25, 1)"), -1.2);
+	CHECK_XPATH_NUMBER(c, STR("round(-1.251, 1)"), -1.3);
+	CHECK_XPATH_NUMBER(c, STR("round(-1.26, 1)"), -1.3);
+
+	// negative precision
+	CHECK_XPATH_NUMBER(c, STR("round(1250, -2)"), 1300);
+	CHECK_XPATH_NUMBER(c, STR("round(1249, -2)"), 1200);
+	CHECK_XPATH_NUMBER(c, STR("round(-1250, -2)"), -1200);
+	CHECK_XPATH_NUMBER(c, STR("round(60, -2)"), 100);
+	CHECK_XPATH_NUMBER(c, STR("round(60, -3)"), 0);
+
+	// special values
+	CHECK_XPATH_NUMBER_NAN(c, STR("round('x', 2)"));
+	CHECK_XPATH_NUMBER_NAN(c, STR("round(1.5, 'x')"));
+	CHECK_XPATH_NUMBER(c, STR("round(0, 2)"), 0);
+	CHECK_XPATH_NUMBER(c, STR("round(1.5, 1 div 0)"), 1.5);
+	CHECK_XPATH_NUMBER(c, STR("round(1.5, -1 div 0)"), 0);
+	CHECK_XPATH_STRING(c, STR("string(round(1 div 0, 2))"), STR("Infinity"));
+	CHECK_XPATH_STRING(c, STR("string(round(-1 div 0, 2))"), STR("-Infinity"));
+}
+
 TEST_XML(xpath_function_min_max_avg, "<n><v>10</v><v>-3</v><v>9.5</v><neg>-2</neg><neg>-7</neg><bad>1</bad><bad>x</bad><bad>3</bad></n>")
 {
 	xml_node n = doc.child(STR("n"));

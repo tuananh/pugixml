@@ -170,4 +170,50 @@ TEST_XML(xpath_function_min_max_avg, "<n><v>10</v><v>-3</v><v>9.5</v><neg>-2</ne
 	CHECK_XPATH_NUMBER_NAN(n, STR("avg(none)"));
 }
 
+TEST_XML(xpath_function_distinct_values, "<n><t k='x'>b</t><t k='y'>a</t><t k='x'>b</t><g><t k='z'>a<i>c</i></t><t>ac</t><t/><t/></g></n>")
+{
+	xml_node n = doc.child(STR("n"));
+
+	CHECK_XPATH_FAIL(STR("distinct-values()"));
+	CHECK_XPATH_FAIL(STR("distinct-values('a')"));
+	CHECK_XPATH_FAIL(STR("distinct-values(1)"));
+	CHECK_XPATH_FAIL(STR("distinct-values(a, b)"));
+
+	// the first node of every value is kept, in document order
+	CHECK_XPATH_STRING(n, STR("string-join(distinct-values(t), ',')"), STR("b,a"));
+	CHECK_XPATH_STRING(n, STR("string-join(distinct-values(.//t), ',')"), STR("b,a,ac,"));
+	CHECK_XPATH_STRING(n, STR("string-join(distinct-values(.//t/@k), ',')"), STR("x,y,z"));
+	CHECK_XPATH_STRING(n, STR("string-join(distinct-values(g/t[1]/preceding::t), ',')"), STR("b,a"));
+	CHECK_XPATH_STRING(n, STR("string-join(distinct-values(g/t | t), ',')"), STR("b,a,ac,"));
+	CHECK_XPATH_STRING(n, STR("distinct-values(.//t)"), STR("b"));
+	CHECK_XPATH_STRING(n, STR("distinct-values(.//t)[2]"), STR("a"));
+	CHECK_XPATH_STRING(n, STR("distinct-values(.//t)[last() - 1]/i"), STR("c"));
+	CHECK_XPATH_NUMBER(n, STR("count(distinct-values(.//t))"), 4);
+	CHECK_XPATH_NUMBER(n, STR("count(distinct-values(none))"), 0);
+	CHECK_XPATH_BOOLEAN(n, STR("exists(distinct-values(none))"), false);
+	CHECK_XPATH_BOOLEAN(n, STR("exists(distinct-values(t))"), true);
+}
+
+TEST(xpath_function_distinct_values_many)
+{
+	xml_document doc;
+	xml_node n = doc.append_child(STR("n"));
+
+	const char_t* values[] = {STR("c"), STR("a"), STR("ab"), STR("b"), STR("")};
+
+	for (int i = 0; i < 1000; ++i)
+		n.append_child(STR("t")).append_child(node_pcdata).set_value(values[i % 5]);
+
+	CHECK_XPATH_STRING(n, STR("string-join(distinct-values(t), ',')"), STR("c,a,ab,b,"));
+}
+
+TEST(xpath_function_camaro_node_set_arguments)
+{
+	CHECK_XPATH_FAIL(STR("string-join('a')"));
+	CHECK_XPATH_FAIL(STR("string-join(1, ',')"));
+	CHECK_XPATH_FAIL(STR("string-join(a, b, c)"));
+	CHECK_XPATH_FAIL(STR("raw('a')"));
+	CHECK_XPATH_FAIL(STR("raw(1)"));
+}
+
 #endif

@@ -10385,6 +10385,7 @@ PUGI_IMPL_NS_BEGIN
 		ast_func_min,					// min(left)
 		ast_func_max,					// max(left)
 		ast_func_avg,					// avg(left)
+		ast_func_distinct_values,		// distinct-values(left)
 		ast_step,						// process set left with step
 		ast_step_root,					// select root node
 
@@ -10444,6 +10445,69 @@ PUGI_IMPL_NS_BEGIN
 	};
 
 	template <axis_t N> const axis_t axis_to_type<N>::axis = N;
+
+	struct xpath_node_value
+	{
+		const char_t* value;
+		xpath_node* node;
+
+		bool operator==(const xpath_node_value& rhs) const
+		{
+			return node == rhs.node;
+		}
+	};
+
+	struct xpath_node_value_comparator
+	{
+		bool operator()(const xpath_node_value& lhs, const xpath_node_value& rhs) const
+		{
+			const char_t* l = lhs.value;
+			const char_t* r = rhs.value;
+
+			while (*l && *l == *r)
+			{
+				l++;
+				r++;
+			}
+
+			// nodes with the same value stay in document order
+			return *l == *r ? lhs.node < rhs.node : *l < *r;
+		}
+	};
+
+	// Keep the first node, in document order, of every distinct string value.
+	PUGI_IMPL_FN void remove_duplicate_values(xpath_node_set_raw& ns, xpath_allocator* alloc)
+	{
+		ns.sort_do();
+
+		if (ns.size() < 2) return;
+
+		xpath_allocator_capture cr(alloc);
+
+		size_t size = ns.size();
+
+		xpath_node_value* values = static_cast<xpath_node_value*>(alloc->allocate(size * sizeof(xpath_node_value)));
+		if (!values) return;
+
+		for (size_t i = 0; i < size; ++i)
+		{
+			values[i].node = ns.begin() + i;
+			values[i].value = string_value(*values[i].node, alloc).c_str();
+		}
+
+		sort(values, values + size, xpath_node_value_comparator());
+
+		for (size_t i = 1; i < size; ++i)
+			if (strequal(values[i - 1].value, values[i].value))
+				*values[i].node = xpath_node();
+
+		xpath_node* write = ns.begin();
+
+		for (xpath_node* it = ns.begin(); it != ns.end(); ++it)
+			if (*it) *write++ = *it;
+
+		ns.truncate(write);
+	}
 
 	class xpath_ast_node
 	{
@@ -12117,6 +12181,15 @@ PUGI_IMPL_NS_BEGIN
 			case ast_func_id:
 				return xpath_node_set_raw();
 
+			case ast_func_distinct_values:
+			{
+				xpath_node_set_raw ns = _left->eval_node_set(c, stack, eval);
+
+				remove_duplicate_values(ns, stack.temp);
+
+				return ns;
+			}
+
 			case ast_step:
 			{
 				switch (_axis)
@@ -12495,6 +12568,15 @@ PUGI_IMPL_NS_BEGIN
 					return alloc_node(ast_func_camel_case, xpath_type_string, args[0]);
 				break;
 
+			case 'd':
+				if (name == PUGIXML_TEXT("distinct-values") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_distinct_values, xpath_type_node_set, args[0]);
+				}
+
+				break;
+
 			case 'e':
 				if (name == PUGIXML_TEXT("ends-with") && argc == 2)
 					return alloc_node(ast_func_ends_with, xpath_type_boolean, args[0], args[1]);
@@ -12585,6 +12667,7 @@ PUGI_IMPL_NS_BEGIN
 					return alloc_node(ast_func_round, xpath_type_number, args[0]);
 				if (name == PUGIXML_TEXT("raw") && argc <= 1)
 				{
+					if (argc == 1 && args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
 					return alloc_node(argc == 0 ? ast_func_raw_0 : ast_func_raw_1, xpath_type_string, args[0]);
 				}
 
@@ -12610,10 +12693,11 @@ PUGI_IMPL_NS_BEGIN
 				}
 				else if (name == PUGIXML_TEXT("snake-case") && argc == 1)
 					return alloc_node(ast_func_snake_case, xpath_type_string, args[0]);
-				else if (name == PUGIXML_TEXT("string-join") && argc == 1)
-					return alloc_node(ast_func_string_join_1, xpath_type_string, args[0]);
-				else if (name == PUGIXML_TEXT("string-join") && argc == 2)
-					return alloc_node(ast_func_string_join_2, xpath_type_string, args[0], args[1]);
+				else if (name == PUGIXML_TEXT("string-join") && (argc == 1 || argc == 2))
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(argc == 1 ? ast_func_string_join_1 : ast_func_string_join_2, xpath_type_string, args[0], args[1]);
+				}
 				break;
 
 			case 't':

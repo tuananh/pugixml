@@ -8612,6 +8612,14 @@ PUGI_IMPL_NS_BEGIN
 		return *pattern == 0;
 	}
 
+	PUGI_IMPL_FN bool ends_with(const char_t* string, const char_t* pattern)
+	{
+		size_t string_length = strlength(string);
+		size_t pattern_length = strlength(pattern);
+
+		return pattern_length <= string_length && strequal(string + (string_length - pattern_length), pattern);
+	}
+
 	PUGI_IMPL_FN const char_t* find_char(const char_t* s, char_t c)
 	{
 	#ifdef PUGIXML_WCHAR_MODE
@@ -10370,6 +10378,13 @@ PUGI_IMPL_NS_BEGIN
 		ast_func_string_join_2,			// string-join(left, right),
 		ast_func_raw_0,					// raw()
 		ast_func_raw_1,					// raw(left)
+		ast_func_ends_with,				// ends-with(left, right)
+		ast_func_exists,				// exists(left)
+		ast_func_empty,					// empty(left)
+		ast_func_abs,					// abs(left)
+		ast_func_min,					// min(left)
+		ast_func_max,					// max(left)
+		ast_func_avg,					// avg(left)
 		ast_step,						// process set left with step
 		ast_step_root,					// select root node
 
@@ -11310,10 +11325,22 @@ PUGI_IMPL_NS_BEGIN
 				return find_substring(lr.c_str(), rr.c_str()) != NULL;
 			}
 
+			case ast_func_ends_with:
+			{
+				xpath_allocator_capture cr(stack.result);
+
+				xpath_string lr = _left->eval_string(c, stack);
+				xpath_string rr = _right->eval_string(c, stack);
+
+				return ends_with(lr.c_str(), rr.c_str());
+			}
+
 			case ast_func_boolean:
+			case ast_func_exists:
 				return _left->eval_boolean(c, stack);
 
 			case ast_func_not:
+			case ast_func_empty:
 				return !_left->eval_boolean(c, stack);
 
 			case ast_func_true:
@@ -11488,6 +11515,36 @@ PUGI_IMPL_NS_BEGIN
 
 				return r;
 			}
+
+			case ast_func_min:
+			case ast_func_max:
+			case ast_func_avg:
+			{
+				xpath_allocator_capture cr(stack.result);
+
+				xpath_node_set_raw ns = _left->eval_node_set(c, stack, nodeset_eval_all);
+				if (ns.empty()) return gen_nan();
+
+				double r = 0;
+
+				for (const xpath_node* it = ns.begin(); it != ns.end(); ++it)
+				{
+					xpath_allocator_capture cri(stack.result);
+
+					double v = convert_string_to_number(string_value(*it, stack.result).c_str());
+					if (is_nan(v)) return v;
+
+					if (_type == ast_func_avg)
+						r += v;
+					else if (it == ns.begin() || (_type == ast_func_min ? v < r : v > r))
+						r = v;
+				}
+
+				return _type == ast_func_avg ? r / static_cast<double>(ns.size()) : r;
+			}
+
+			case ast_func_abs:
+				return fabs(_left->eval_number(c, stack));
 
 			case ast_func_floor:
 			{
@@ -12405,6 +12462,17 @@ PUGI_IMPL_NS_BEGIN
 		{
 			switch (name.begin[0])
 			{
+			case 'a':
+				if (name == PUGIXML_TEXT("abs") && argc == 1)
+					return alloc_node(ast_func_abs, xpath_type_number, args[0]);
+				else if (name == PUGIXML_TEXT("avg") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_avg, xpath_type_number, args[0]);
+				}
+
+				break;
+
 			case 'b':
 				if (name == PUGIXML_TEXT("boolean") && argc == 1)
 					return alloc_node(ast_func_boolean, xpath_type_boolean, args[0]);
@@ -12425,6 +12493,22 @@ PUGI_IMPL_NS_BEGIN
 					return alloc_node(ast_func_ceiling, xpath_type_number, args[0]);
 				else if (name == PUGIXML_TEXT("camel-case") && argc == 1)
 					return alloc_node(ast_func_camel_case, xpath_type_string, args[0]);
+				break;
+
+			case 'e':
+				if (name == PUGIXML_TEXT("ends-with") && argc == 2)
+					return alloc_node(ast_func_ends_with, xpath_type_boolean, args[0], args[1]);
+				else if (name == PUGIXML_TEXT("exists") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_exists, xpath_type_boolean, args[0]);
+				}
+				else if (name == PUGIXML_TEXT("empty") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_empty, xpath_type_boolean, args[0]);
+				}
+
 				break;
 
 			case 'f':
@@ -12453,6 +12537,20 @@ PUGI_IMPL_NS_BEGIN
 				}
 				else if (name == PUGIXML_TEXT("lower-case") && argc == 1)
 					return alloc_node(ast_func_lower_case, xpath_type_string, args[0]);
+
+				break;
+
+			case 'm':
+				if (name == PUGIXML_TEXT("min") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_min, xpath_type_number, args[0]);
+				}
+				else if (name == PUGIXML_TEXT("max") && argc == 1)
+				{
+					if (args[0]->rettype() != xpath_type_node_set) return error("Function has to be applied to node set");
+					return alloc_node(ast_func_max, xpath_type_number, args[0]);
+				}
 
 				break;
 

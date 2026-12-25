@@ -86,4 +86,88 @@ TEST_XML(xpath_function_string_join_order, "<root><m><_u>1</_u>xy</m><m>a</m></r
 	CHECK_XPATH_STRING(root, STR("string-join(.//text()/.., '0')"), STR("1xy010a"));
 }
 
+TEST_XML(xpath_function_ends_with, "<node a='abc'>report.xml</node>")
+{
+	xml_node n = doc.child(STR("node"));
+
+	CHECK_XPATH_FAIL(STR("ends-with()"));
+	CHECK_XPATH_FAIL(STR("ends-with('a')"));
+	CHECK_XPATH_FAIL(STR("ends-with('a', 'b', 'c')"));
+
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with(., '.xml')"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with(@a, 'bc')"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('abab', 'ab')"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('abc', 'abc')"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('abc', 'ab')"), false);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('bc', 'abc')"), false);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('abc', '')"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('', '')"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("ends-with('', 'a')"), false);
+}
+
+TEST_XML(xpath_function_exists_empty, "<node a=''><b/></node>")
+{
+	xml_node n = doc.child(STR("node"));
+
+	CHECK_XPATH_FAIL(STR("exists()"));
+	CHECK_XPATH_FAIL(STR("exists('a')"));
+	CHECK_XPATH_FAIL(STR("exists(a, b)"));
+	CHECK_XPATH_FAIL(STR("empty()"));
+	CHECK_XPATH_FAIL(STR("empty('')"));
+	CHECK_XPATH_FAIL(STR("empty(a, b)"));
+
+	// only the presence of a node matters, not its content
+	CHECK_XPATH_BOOLEAN(n, STR("exists(b)"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("exists(@a)"), true);
+	CHECK_XPATH_BOOLEAN(n, STR("exists(c)"), false);
+	CHECK_XPATH_BOOLEAN(n, STR("empty(b)"), false);
+	CHECK_XPATH_BOOLEAN(n, STR("empty(@a)"), false);
+	CHECK_XPATH_BOOLEAN(n, STR("empty(c)"), true);
+}
+
+TEST(xpath_function_abs)
+{
+	xml_node c;
+
+	CHECK_XPATH_FAIL(STR("abs()"));
+	CHECK_XPATH_FAIL(STR("abs(1, 2)"));
+
+	CHECK_XPATH_NUMBER(c, STR("abs(-3.5)"), 3.5);
+	CHECK_XPATH_NUMBER(c, STR("abs(3.5)"), 3.5);
+	CHECK_XPATH_NUMBER(c, STR("abs('-2')"), 2);
+	CHECK_XPATH_NUMBER(c, STR("abs(0)"), 0);
+	CHECK_XPATH_NUMBER_NAN(c, STR("abs('x')"));
+	CHECK_XPATH_STRING(c, STR("string(abs(-1 div 0))"), STR("Infinity"));
+}
+
+TEST_XML(xpath_function_min_max_avg, "<n><v>10</v><v>-3</v><v>9.5</v><neg>-2</neg><neg>-7</neg><bad>1</bad><bad>x</bad><bad>3</bad></n>")
+{
+	xml_node n = doc.child(STR("n"));
+
+	CHECK_XPATH_FAIL(STR("min()"));
+	CHECK_XPATH_FAIL(STR("min(1)"));
+	CHECK_XPATH_FAIL(STR("min(a, b)"));
+	CHECK_XPATH_FAIL(STR("max()"));
+	CHECK_XPATH_FAIL(STR("max(1)"));
+	CHECK_XPATH_FAIL(STR("max(a, b)"));
+	CHECK_XPATH_FAIL(STR("avg()"));
+	CHECK_XPATH_FAIL(STR("avg(1)"));
+	CHECK_XPATH_FAIL(STR("avg(a, b)"));
+
+	CHECK_XPATH_NUMBER(n, STR("min(v)"), -3);
+	CHECK_XPATH_NUMBER(n, STR("max(v)"), 10);
+	CHECK_XPATH_NUMBER(n, STR("avg(v)"), 5.5);
+	CHECK_XPATH_NUMBER(n, STR("max(neg)"), -2);
+	CHECK_XPATH_NUMBER(n, STR("min(v[. > 0])"), 9.5);
+	CHECK_XPATH_NUMBER(n, STR("max(v) - min(v)"), 13);
+
+	// a value that is not a number, or no value at all
+	CHECK_XPATH_NUMBER_NAN(n, STR("min(bad)"));
+	CHECK_XPATH_NUMBER_NAN(n, STR("max(bad)"));
+	CHECK_XPATH_NUMBER_NAN(n, STR("avg(bad)"));
+	CHECK_XPATH_NUMBER_NAN(n, STR("min(none)"));
+	CHECK_XPATH_NUMBER_NAN(n, STR("max(none)"));
+	CHECK_XPATH_NUMBER_NAN(n, STR("avg(none)"));
+}
+
 #endif

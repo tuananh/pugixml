@@ -9132,6 +9132,7 @@ PUGI_IMPL_NS_BEGIN
 		return (value >= -0.5 && value <= 0) ? ceil(value) : floor(value + 0.5);
 	}
 
+#ifdef PUGIXML_WCHAR_MODE
 	PUGI_IMPL_FN bool is_case_multi_upper(uint32_t ch)
 	{
 		// Characters whose full Unicode uppercase mapping has several characters;
@@ -9157,6 +9158,7 @@ PUGI_IMPL_NS_BEGIN
 				return true;
 		return false;
 	}
+#endif
 
 	PUGI_IMPL_FN bool is_string_letter(char_t ch)
 	{
